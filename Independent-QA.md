@@ -116,7 +116,7 @@ Evidence upload is idempotent by content: `(uri, sha256)` dedupe in the service,
 
 ```mermaid
 flowchart TD
-    A[verifying -> qa: VTX-8 evidence at commit_sha] --> B[LaunchSession: run locked in qa at ExpectedVersion, lease valid]
+    A[verifying → qa: VTX-8 evidence at commit_sha] --> B[LaunchSession: run locked in qa at ExpectedVersion, lease valid]
     B --> C[QA subprocess: detached checkout of commit_sha]
     C --> D[Re-run tests; write qa_test_run + qa_review artifacts]
     D --> E[SubmitVerdict transaction]
@@ -126,7 +126,7 @@ flowchart TD
     F -->|missing qa_test_run| I[409 ErrQAEvidenceMissing]
     F -->|all pass| J[Insert verdict + links + outbox qa.verdict_recorded.v1]
     J --> K{verdict}
-    K -->|pass or fail| L[qa -> quality_gate advance allowed]
+    K -->|pass or fail| L[qa → quality_gate advance allowed]
     K -->|inconclusive| M[stay in qa for operator decision]
 ```
 

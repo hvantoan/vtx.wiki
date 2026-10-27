@@ -24,7 +24,7 @@ Instead of building a new deterministic Temporal driver, **decision A1** makes P
 
 ```mermaid
 flowchart LR
-    SPEC[Clear spec from Jira / VTX-6] --> ORCH[Orchestrator Pi session --mode json]
+    SPEC[Clear spec from Jira / VTX-6] --> ORCH[Orchestrator Pi session, JSON mode]
     ORCH -->|native subagent| CODER[vtx-coder]
     ORCH -->|native subagent| QA[vtx-qa]
     ORCH -->|native subagent| REV[vtx-reviewer]

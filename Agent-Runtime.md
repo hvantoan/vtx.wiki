@@ -13,7 +13,9 @@ What changes:
 3. Sessions and streamed events become durable evidence (`agent_sessions`, `agent_events`), so the audit chain `issue → intent → run → session → SHA → PR` holds.
 4. `preparing → coding` becomes operational. VTX-7 flips that hop; VTX-8 flips `coding → verifying`.
 
-**Non-goals:** scheduler/admission (VTX-5), worktree lifecycle (VTX-4 — VTX-7 consumes an allocated path and never creates one), retry budget policy (VTX-11 — VTX-7 only classifies failures), and QA/gate (VTX-9/10).
+## Non-goals
+
+Scheduler/admission (VTX-5), worktree lifecycle (VTX-4 — VTX-7 consumes an allocated path and never creates one), retry budget policy (VTX-11 — VTX-7 only classifies failures), and QA/gate (VTX-9/10).
 
 ## Scope / Requirements
 

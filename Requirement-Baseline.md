@@ -92,7 +92,7 @@ This document **is** the VTX-6 side of the lane-B prompt-format contract (D7-12)
 
 ```mermaid
 flowchart TD
-    A[queued -> preparing by scheduler] --> B[FetchIssue via IssueFetcher]
+    A[queued → preparing by scheduler] --> B[FetchIssue via IssueFetcher]
     B -->|ok| C[Normalize ACs + snapshot]
     B -->|bounded retry exhausted| X[block: jira_fetch_failed]
     C --> D[Persist run_requirements + requirement_hash]
@@ -102,7 +102,7 @@ flowchart TD
     G --> H[Insert verification_runs kind=baseline]
     H --> I[emit run.baseline_recorded.v1]
     I --> J{both rows exist?}
-    J -- yes --> K[preparing -> coding guard passes]
+    J -- yes --> K[preparing → coding guard passes]
     J -- no --> L[409 ErrEvidenceInvalid]
 ```
 

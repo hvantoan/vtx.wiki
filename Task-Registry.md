@@ -116,12 +116,12 @@ up to `MaxAttempts`, then dead-letter.
    missing intent).
 2. Reset the row:
 
-```sql
-UPDATE outbox_events
-SET dead_lettered_at = NULL, dead_letter_reason = NULL,
-    attempt = 0, next_attempt_at = NULL
-WHERE outbox_id = '<outbox_id>';
-```
+   ```sql
+   UPDATE outbox_events
+   SET dead_lettered_at = NULL, dead_letter_reason = NULL,
+       attempt = 0, next_attempt_at = NULL
+   WHERE outbox_id = '<outbox_id>';
+   ```
 
 3. Watch the lag query. If the event is still poison it dead-letters again —
    that is the loop guard, not a failure.

@@ -104,21 +104,21 @@ func (s *VerificationService) VerifyRun(ctx context.Context, cmd VerifyCommand) 
 
 ```mermaid
 flowchart TD
-    A[coding -> verifying by orchestrator] --> B[Resolve worktree + HeadSHA]
+    A[coding → verifying by orchestrator] --> B[Resolve worktree + HeadSHA]
     B --> C{HEAD == task_runs.commit_sha?}
     C -- no --> D[MarkSuperseded, verdict stale_sha]
-    D --> R1[schedule_retry -> resume coding]
+    D --> R1[schedule_retry → resume coding]
     C -- yes --> E[Next suite: BeginSuite running]
     E --> F[execcmd.Run with per-suite timeout]
     F --> G{Exit 0?}
     G -- yes --> H[FinishSuite passed]
     H --> I{More suites?}
     I -- yes --> E
-    I -- no --> J[advance verifying -> qa]
-    G -- "nonzero exit (mandatory)" --> K[FinishSuite failed; rest skipped]
-    K --> R2[schedule_retry -> resume coding]
+    I -- no --> J[advance verifying → qa]
+    G -->|nonzero exit| K[FinishSuite failed; rest skipped]
+    K --> R2[schedule_retry → resume coding]
     F -->|timeout / spawn error| L[FinishSuite timeout or error]
-    L --> R3[schedule_retry -> resume verifying]
+    L --> R3[schedule_retry → resume verifying]
 ```
 
 ### State machine interactions

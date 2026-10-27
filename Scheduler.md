@@ -126,10 +126,10 @@ flowchart TD
     D --> E{eligible?}
     E -- no --> C
     E -- yes --> F[AcquireRunLease epoch++]
-    F --> G[TransitionRun begin -> preparing]
+    F --> G[TransitionRun begin → preparing]
     G --> H[emit task_run.admitted.v1 + audit]
     H --> I[preparing: worktree allocation in VTX-4]
-    I --> J[advance -> coding by orchestrator]
+    I --> J[advance → coding by orchestrator]
     J --> K{terminal?}
     K -- yes --> L[promote deferred intents FIFO]
     L --> A

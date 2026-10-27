@@ -5,9 +5,9 @@
 ## Overview
 
 The worktree service (VTX-4, migration `00005_worktrees.sql`) gives every run a
-private git worktree on a private branch, and owns the run lease that fences
-concurrent workers. It is the expected caller surface for the scheduler (VTX-5)
-and the execution environment for the agent runtime (VTX-7).
+private git worktree on its own branch, owns the run lease that fences concurrent
+workers, and is the surface the scheduler (VTX-5) is expected to call; VTX-7
+executes inside the allocated worktree.
 
 Ownership is split deliberately:
 
@@ -177,4 +177,4 @@ manually. Do the same for stale rows only after confirming the run is terminal.
 - [Agent-Runtime](Agent-Runtime)
 - [Execution-Adapters](Execution-Adapters)
 - [Retry-Orchestration](Retry-Orchestration)
-- [Jira-Master-Poller](Jira-Master-Poller)
+- [Draft-PR](Draft-PR)
