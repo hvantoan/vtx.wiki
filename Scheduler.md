@@ -1,61 +1,61 @@
-# Scheduler — Admission, Leases, and Deferred Promotion
+# Lập lịch (Scheduler) — Admission, lease và thăng hạng bị hoãn
 
-> **Milestone:** VTX-5 · **Status:** Draft for implementation (design lane A, coordinator-written) · **Source:** [docs/design/vtx-5-scheduler.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-5-scheduler.md)
+> **Mốc:** VTX-5 · **Trạng thái:** Bản nháp để triển khai (làn thiết kế A, coordinator viết) · **Nguồn:** [docs/design/vtx-5-scheduler.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-5-scheduler.md)
 
-## Overview
+## Tổng quan
 
-VTX-5 turns the contract-only scheduler actor introduced in VTX-3 into a running component. It decides **who may hold a coding slot**: it admits `queued` runs in FIFO order under a hard cap of **three concurrent coding executions**, grants and renews fencing leases, promotes deferred intents when a slot frees up, and recovers runs whose worker died.
+VTX-5 biến scheduler actor vốn chỉ là hợp đồng ở VTX-3 thành một thành phần đang chạy thực sự. Nó quyết định **ai được giữ một slot lập trình**: kết nạp (admission) các lượt chạy `queued` theo thứ tự FIFO dưới một giới hạn cứng là **ba lượt thực thi lập trình đồng thời**, cấp và gia hạn lease có fencing, thăng hạng các intent bị hoãn khi có slot trống, và phục hồi những lượt chạy mà worker đã chết.
 
-The scheduler does **not** allocate worktrees (VTX-4's `WorktreeService` does that inside `preparing`), does not run agents (VTX-7), and does not judge evidence (VTX-9/10). It only owns admission, lease lifecycle, deferred-intent promotion, and recovery.
+Scheduler **không** cấp phát worktree (việc đó do `WorktreeService` của VTX-4 làm bên trong `preparing`), không chạy agent (VTX-7), và không đánh giá bằng chứng (VTX-9/10). Nó chỉ sở hữu admission, vòng đời lease, việc thăng hạng intent bị hoãn, và phục hồi.
 
-## Scope / Requirements
+## Phạm vi / Yêu cầu
 
-| SRS ID | Requirement (paraphrased) | Design decision |
+| SRS ID | Yêu cầu (diễn giải) | Quyết định thiết kế |
 |---|---|---|
-| FR-SCH-001 | Admit ≤3 coding tasks; overflow policy published | Live-slot ledger derived from `task_runs`; cap enforced in the database under `pg_advisory_xact_lock`, not by an in-memory counter. Overflow runs stay `queued` (FIFO); policy is exposed via `GET /operator/overview.admission`. |
-| FR-SCH-002 | Lease owner, monotonic epoch, expiry, renew; stale worker fenced | Reuses VTX-4 queries verbatim: `AcquireRunLease` (epoch++ CAS), `RenewRunLease` (owner+epoch+unexpired), `ReleaseRunLease`. Every mutating call carries `expected_lease_epoch`. |
-| FR-SCH-003 | Per-run worktree; no cross-run reuse | Allocation happens inside `preparing` via `WorktreeService.Allocate(runID)`; the scheduler only triggers `begin`. Isolation guarantees stay in VTX-4. |
-| FR-SCH-004 | Crash recovery keeps ownership clear; cleanup never frees a live-leased worktree | `RecoverySweeper` blocks expired-lease runs with `error_code=lease_lost`; the slot stays counted until stop is confirmed. |
-| FR-REG-004 | ≥1 admitted nonterminal run per task; intents deferred durably | `DeferredPromoter` drains `deferred_intents` FIFO for tasks with no active run, marks the intent `admitted`, and creates a new `queued` run in one transaction. |
-| FR-REG-005 | CAS + actor authz + lease fencing on every transition | Mutations go through `RegistryTransitioner.TransitionRun` with `expected_version`, `expected_lease_epoch`, and actor `scheduler` for `begin`/`retry_due`. |
-| FR-EVT-001/004 | Consumer routing by `event_type`; no phantom ACKs | A second `Dispatcher` consumer named `scheduler` consumes `task_run.created.v1` and `task_run.state_changed.v1`; the registry's consumer never ACKs them. |
-| UC-03 | Run admitted or deferred per capacity | `admitted` vs `deferred` is decided at intake (VTX-3); VTX-5 separately decides `queued → preparing` by slot availability. Two gates, both durable. |
-| UC-06 | Crash loses no state; stale lease rejected | Admission is a single transaction; a mid-transaction crash leaves the run `queued` and it is re-picked on the next tick. |
-| NFR-CON-001 | ≥2 writer processes, exactly one wins | Advisory lock serializes slot math; CAS on `task_runs.version` is the second line of defence. |
-| NFR-OPS-001 | Observable admission and lag | `task_run.admitted.v1` carries `live_slots`; `worker_heartbeats` feeds `/operator/workers`. |
-| NFR-AUD-001 | Traceable actor and reason | `task_run_events` rows carry actor `scheduler`/`policy` and the propagated `correlation_id`; `run.lease_lost.v1` records fencing evidence. |
+| FR-SCH-001 | Kết nạp ≤3 tác vụ lập trình; công bố chính sách tràn | Sổ cái slot sống được suy ra từ `task_runs`; giới hạn được thực thi trong cơ sở dữ liệu dưới `pg_advisory_xact_lock`, không dùng bộ đếm trong bộ nhớ. Các lượt chạy vượt giới hạn vẫn ở `queued` (FIFO); chính sách được công bố qua `GET /operator/overview.admission`. |
+| FR-SCH-002 | Chủ sở hữu lease, epoch đơn điệu tăng, hết hạn, gia hạn; worker cũ bị fencing | Dùng lại nguyên văn các truy vấn của VTX-4: `AcquireRunLease` (CAS tăng epoch), `RenewRunLease` (owner+epoch+chưa hết hạn), `ReleaseRunLease`. Mọi lệnh gọi thay đổi trạng thái đều mang `expected_lease_epoch`. |
+| FR-SCH-003 | Worktree riêng cho mỗi lượt chạy; không dùng lại giữa các lượt | Việc cấp phát diễn ra bên trong `preparing` qua `WorktreeService.Allocate(runID)`; scheduler chỉ kích hoạt `begin`. Các bảo đảm cách ly vẫn thuộc VTX-4. |
+| FR-SCH-004 | Phục hồi sau sự cố vẫn rõ quyền sở hữu; dọn dẹp không bao giờ giải phóng worktree đang có lease sống | `RecoverySweeper` chặn các lượt chạy có lease hết hạn với `error_code=lease_lost`; slot vẫn bị tính cho tới khi xác nhận đã dừng. |
+| FR-REG-004 | Mỗi task có ≥1 lượt chạy đã kết nạp và chưa kết thúc; intent được hoãn một cách bền vững | `DeferredPromoter` rút `deferred_intents` theo FIFO cho các task không còn lượt chạy hoạt động, đánh dấu intent là `admitted`, và tạo một lượt chạy `queued` mới trong cùng một transaction. |
+| FR-REG-005 | CAS + phân quyền actor + lease fencing trên mọi bước chuyển | Mọi thay đổi đi qua `RegistryTransitioner.TransitionRun` với `expected_version`, `expected_lease_epoch`, và actor `scheduler` cho `begin`/`retry_due`. |
+| FR-EVT-001/004 | Định tuyến consumer theo `event_type`; không có ACK ma | Một `Dispatcher` consumer thứ hai tên `scheduler` tiêu thụ `task_run.created.v1` và `task_run.state_changed.v1`; consumer của registry không bao giờ ACK các sự kiện này. |
+| UC-03 | Lượt chạy được kết nạp hoặc hoãn tuỳ năng lực | `admitted` hay `deferred` được quyết định lúc tiếp nhận (VTX-3); VTX-5 quyết định riêng `queued → preparing` dựa trên slot còn trống. Hai cổng, cả hai đều bền vững. |
+| UC-06 | Sự cố không làm mất trạng thái; lease cũ bị từ chối | Admission là một transaction duy nhất; sự cố giữa transaction để lượt chạy ở `queued` và nó sẽ được chọn lại ở nhịp kế tiếp. |
+| NFR-CON-001 | ≥2 tiến trình ghi, đúng một tiến trình thắng | Advisory lock tuần tự hoá phép tính slot; CAS trên `task_runs.version` là lớp phòng vệ thứ hai. |
+| NFR-OPS-001 | Quan sát được admission và độ trễ | `task_run.admitted.v1` mang `live_slots`; `worker_heartbeats` cung cấp dữ liệu cho `/operator/workers`. |
+| NFR-AUD-001 | Truy vết được actor và lý do | Các dòng `task_run_events` mang actor `scheduler`/`policy` và `correlation_id` được lan truyền; `run.lease_lost.v1` ghi lại bằng chứng fencing. |
 
-## Design
+## Thiết kế
 
-### Data model
+### Mô hình dữ liệu
 
-The only new table is `worker_heartbeats`. The admission ledger is **derived** from `task_runs`, so there is no second source of truth to reconcile.
+Bảng mới duy nhất là `worker_heartbeats`. Sổ cái admission được **suy ra** từ `task_runs`, nên không có nguồn sự thật thứ hai cần đối chiếu.
 
-| Column | Type | Notes |
+| Cột | Kiểu | Ghi chú |
 |---|---|---|
-| `worker_id` | `TEXT` | e.g. `scheduler-01`, `agent-host-<run>` |
+| `worker_id` | `TEXT` | ví dụ `scheduler-01`, `agent-host-<run>` |
 | `worker_kind` | `TEXT` | `temporal`, `dispatcher`, `scheduler`, `agent_host`, `sweeper` |
-| `run_id` | `UUID` | Agent-host rows only; `ON DELETE SET NULL` |
-| `queue` | `TEXT` | Queue name, where applicable |
-| `active_runs` | `INT` | Reporting field, defaults to 0 |
-| `last_beat_at` | `TIMESTAMPTZ` | Freshness anchor |
-| `metadata` | `JSONB` | Version, host, pid, capacity notes |
-| `started_at` | `TIMESTAMPTZ` | Process start |
-| PK | `(worker_id, worker_kind)` | One host may run several worker kinds |
+| `run_id` | `UUID` | Chỉ các dòng agent-host; `ON DELETE SET NULL` |
+| `queue` | `TEXT` | Tên hàng đợi, nếu có |
+| `active_runs` | `INT` | Trường báo cáo, mặc định 0 |
+| `last_beat_at` | `TIMESTAMPTZ` | Mốc để đánh giá độ tươi |
+| `metadata` | `JSONB` | Phiên bản, host, pid, ghi chú về năng lực |
+| `started_at` | `TIMESTAMPTZ` | Thời điểm tiến trình khởi động |
+| PK | `(worker_id, worker_kind)` | Một host có thể chạy nhiều loại worker |
 
-A worker is **`up`** when `now() - last_beat_at < 3 × beat interval` (default 15 s). Status is computed at read time — there is no status column ("measured, not hardcoded").
+Một worker được coi là **`up`** khi `now() - last_beat_at < 3 × beat interval` (mặc định 15 giây). Trạng thái được tính tại thời điểm đọc — không có cột trạng thái ("đo được, không hardcode").
 
-### Queries (`db/queries/scheduler.sql`)
+### Truy vấn (`db/queries/scheduler.sql`)
 
-| Query | Purpose |
+| Truy vấn | Mục đích |
 |---|---|
-| `ListQueuedRunsForAdmission` | FIFO `queued` candidates ordered by `created_at, run_id`, `LIMIT n FOR UPDATE SKIP LOCKED` so replicas grab distinct runs. |
-| `CountLiveAdmissionSlots` | Counts nonterminal runs in `preparing`/`coding`, runs with `lease_expires_at > now`, or `blocked` with `error_code='lease_lost'`. |
-| `ListExpiredLeaseRuns` | RecoverySweeper input: nonterminal runs with a lapsed lease. |
-| `ClaimDeferredForTask` | Flips the FIFO head `pending_deferred` intent to `admitted` and returns it. |
-| `UpsertWorkerHeartbeat` | Refreshes `last_beat_at`, `run_id`, and metadata for a worker. |
+| `ListQueuedRunsForAdmission` | Lấy ứng viên `queued` theo FIFO sắp xếp theo `created_at, run_id`, `LIMIT n FOR UPDATE SKIP LOCKED` để các replica lấy được các lượt chạy khác nhau. |
+| `CountLiveAdmissionSlots` | Đếm các lượt chạy chưa kết thúc ở `preparing`/`coding`, các lượt có `lease_expires_at > now`, hoặc `blocked` với `error_code='lease_lost'`. |
+| `ListExpiredLeaseRuns` | Đầu vào cho RecoverySweeper: các lượt chạy chưa kết thúc có lease đã hết hạn. |
+| `ClaimDeferredForTask` | Chuyển intent đầu FIFO `pending_deferred` sang `admitted` và trả về intent đó. |
+| `UpsertWorkerHeartbeat` | Làm mới `last_beat_at`, `run_id` và metadata của một worker. |
 
-### Package layout and ports
+### Bố cục package và các cổng (ports)
 
 ```
 internal/scheduler/
@@ -67,15 +67,15 @@ internal/scheduler/
   ports.go       // SchedulerStore interfaces
 ```
 
-`SchedulerStore` exposes `ListQueuedRunsForAdmission`, `CountLiveAdmissionSlots`, `AcquireRunLease`, `TransitionRun`, `ListExpiredLeaseRuns`, `ClaimDeferredForTask`, `HasActiveRunForTask`, `CreateRunForIntent`, and `UpsertWorkerHeartbeat`. Every admission and promotion call runs inside a single `pgx.Tx`, matching the VTX-3/4 transaction boundary discipline.
+`SchedulerStore` cung cấp `ListQueuedRunsForAdmission`, `CountLiveAdmissionSlots`, `AcquireRunLease`, `TransitionRun`, `ListExpiredLeaseRuns`, `ClaimDeferredForTask`, `HasActiveRunForTask`, `CreateRunForIntent`, và `UpsertWorkerHeartbeat`. Mọi lệnh gọi admission và thăng hạng đều chạy trong một `pgx.Tx` duy nhất, đúng kỷ luật ranh giới transaction của VTX-3/4.
 
-### Trigger model
+### Mô hình kích hoạt
 
-- **Event-driven fast path** — dispatcher consumer `scheduler` reacts to `task_run.created.v1` (new queued run → try to admit) and `task_run.state_changed.v1` (terminal transition → promote deferred, then try admission).
-- **Tick fallback** — `SCHEDULER_TICK` (default 5 s) sweeps the same two routines. Events are a latency optimization, never a correctness input.
-- **Beats** — each scheduler replica writes a `scheduler` heartbeat every `BEAT_INTERVAL` (15 s); `agent_host` beats are written by VTX-7 keyed to `run_id`.
+- **Đường nhanh hướng sự kiện** — consumer dispatcher `scheduler` phản ứng với `task_run.created.v1` (lượt chạy queued mới → thử kết nạp) và `task_run.state_changed.v1` (chuyển sang trạng thái kết thúc → thăng hạng intent bị hoãn, rồi thử kết nạp).
+- **Dự phòng theo nhịp** — `SCHEDULER_TICK` (mặc định 5 giây) quét lại đúng hai quy trình trên. Sự kiện chỉ là tối ưu độ trễ, không bao giờ là đầu vào cho tính đúng đắn.
+- **Heartbeat** — mỗi replica scheduler ghi một heartbeat `scheduler` mỗi `BEAT_INTERVAL` (15 giây); heartbeat `agent_host` do VTX-7 ghi, khoá theo `run_id`.
 
-### Admission transaction (the ≤3 invariant)
+### Transaction admission (bất biến ≤3)
 
 ```mermaid
 sequenceDiagram
@@ -95,105 +95,105 @@ sequenceDiagram
     S->>DB: COMMIT
 ```
 
-Order is load-bearing: `begin` requires a lease, so the **lease grant precedes the transition inside the same transaction**. `pg_advisory_xact_lock` makes count+grant atomic across replicas; `SKIP LOCKED` means two replicas never fight over the same run.
+Thứ tự là yếu tố then chốt: `begin` yêu cầu phải có lease, nên **việc cấp lease đứng trước bước chuyển trạng thái trong cùng transaction**. `pg_advisory_xact_lock` làm cho phép đếm + cấp lease trở nên nguyên tử giữa các replica; `SKIP LOCKED` bảo đảm hai replica không tranh nhau cùng một lượt chạy.
 
-### Lease policy
+### Chính sách lease
 
-| Parameter | Default | Notes |
+| Tham số | Mặc định | Ghi chú |
 |---|---|---|
-| `LEASE_TTL` | 120 s | Granted at admission; the VTX-7 host renews every 15 s during execution. |
-| `BEAT_INTERVAL` | 15 s | Scheduler and agent-host heartbeat cadence; `up` = beat < 3× interval. |
-| Renewal | 15 s | Keeps the lease alive for the duration of agent runtime. |
-| Release | owner+epoch | Terminal or blocked transitions release via `ReleaseRunLease`. |
+| `LEASE_TTL` | 120 giây | Được cấp khi admission; host VTX-7 gia hạn mỗi 15 giây trong quá trình thực thi. |
+| `BEAT_INTERVAL` | 15 giây | Nhịp heartbeat của scheduler và agent-host; `up` = thời gian từ heartbeat cuối < 3× khoảng nhịp. |
+| Gia hạn | 15 giây | Giữ lease còn sống trong suốt thời gian agent chạy. |
+| Giải phóng | owner+epoch | Các bước chuyển sang trạng thái kết thúc hoặc bị chặn giải phóng qua `ReleaseRunLease`. |
 
-Stale-lease rejection is structural rather than new logic: `RenewRunLease` returns zero rows for a wrong owner/epoch/expired lease, and downstream `TransitionRun` calls carry `expected_lease_epoch`. VTX-5 is simply the first writer that *grants* leases — VTX-4 previously granted them only inside worktree allocation.
+Việc từ chối lease cũ mang tính cấu trúc chứ không phải logic mới: `RenewRunLease` trả về không dòng nào khi sai owner/epoch/lease đã hết hạn, và các lệnh `TransitionRun` phía sau đều mang `expected_lease_epoch`. VTX-5 chỉ đơn giản là nơi ghi đầu tiên *cấp* lease — trước đó VTX-4 chỉ cấp lease bên trong bước cấp phát worktree.
 
-### Deferred promotion
+### Thăng hạng intent bị hoãn
 
-When a run leaves the active set, the promoter checks `HasActiveRunForTask`; if no active run remains, it claims the FIFO head (`ClaimDeferredForTask`), creates a **new** `queued` run for the intent (`CreateRunForIntent`), and emits `task_run.created.v1` plus `deferred_intent.promoted.v1`. The old run stays terminal history. `deferred_intents.admitted` marks consumption, and the inbox receipt guarantees the intent's single persisted effect.
+Khi một lượt chạy rời khỏi tập hoạt động, promoter kiểm tra `HasActiveRunForTask`; nếu không còn lượt chạy hoạt động nào, nó nhận intent đầu FIFO (`ClaimDeferredForTask`), tạo một lượt chạy `queued` **mới** cho intent đó (`CreateRunForIntent`), và phát `task_run.created.v1` cùng `deferred_intent.promoted.v1`. Lượt chạy cũ vẫn là lịch sử đã kết thúc. `deferred_intents.admitted` đánh dấu việc đã tiêu thụ, và biên nhận inbox bảo đảm intent chỉ có một hiệu ứng được lưu bền vững.
 
-### Eligibility guard
+### Kiểm tra điều kiện trước khi kết nạp
 
-`SCHEDULER_JIRA_GUARD` (default `off`) is a config-gated pre-admission check. When `on`, admission calls `IssueFetcher.FetchIssue` and skips the run (leaving it `queued`) if the issue is no longer eligible or a `blocked by` link is unresolved — "can't read Jira ⇒ don't admit". It defaults to `off` because Jira reachability in the MVP network is an open decision (OD-01); the flag makes the guard a deployment choice rather than hidden behavior.
+`SCHEDULER_JIRA_GUARD` (mặc định `off`) là một kiểm tra trước admission được điều khiển bằng cấu hình. Khi bật `on`, admission gọi `IssueFetcher.FetchIssue` và bỏ qua lượt chạy (để nguyên ở `queued`) nếu issue không còn đủ điều kiện hoặc một liên kết `blocked by` chưa được giải quyết — "không đọc được Jira ⇒ không kết nạp". Mặc định là `off` vì khả năng kết nối Jira trong mạng của MVP vẫn là một quyết định chưa chốt (OD-01); cờ này biến việc kiểm tra thành lựa chọn của môi trường triển khai thay vì hành vi ẩn.
 
-## Flows
+## Luồng xử lý
 
 ```mermaid
 flowchart TD
-    A[queued run exists] --> B{live slots < 3?}
-    B -- no --> C[stay queued, FIFO]
-    B -- yes --> D[lock + count under advisory lock]
-    D --> E{eligible?}
+    A[có lượt chạy queued] --> B{số slot sống < 3?}
+    B -- no --> C[giữ nguyên queued, FIFO]
+    B -- yes --> D[khoá + đếm dưới advisory lock]
+    D --> E{đủ điều kiện?}
     E -- no --> C
     E -- yes --> F[AcquireRunLease epoch++]
     F --> G[TransitionRun begin → preparing]
-    G --> H[emit task_run.admitted.v1 + audit]
-    H --> I[preparing: worktree allocation in VTX-4]
-    I --> J[advance → coding by orchestrator]
-    J --> K{terminal?}
-    K -- yes --> L[promote deferred intents FIFO]
+    G --> H[phát task_run.admitted.v1 + kiểm toán]
+    H --> I[preparing: cấp phát worktree trong VTX-4]
+    I --> J[orchestrator chuyển → coding]
+    J --> K{đã kết thúc?}
+    K -- yes --> L[thăng hạng intent bị hoãn theo FIFO]
     L --> A
 ```
 
-### State machine interactions
+### Tương tác với máy trạng thái
 
-| Hop | Actor | Note |
+| Bước | Actor | Ghi chú |
 |---|---|---|
-| `queued --begin--> preparing` | `scheduler` | Only inside the admission transaction, after lease grant. |
-| `preparing --advance--> coding` | `orchestrator` | Flipped operational by VTX-6/8 readiness, not VTX-5. |
-| `* --schedule_retry--> retry_wait` | `policy` | Budgets are VTX-11's decision. |
-| `retry_wait --retry_due--> resume` | `scheduler`, `policy` | Scheduler sweeps rows with `retry_due_at <= now` on its tick. |
-| `* --block--> blocked` | `operator`, `policy` | Sweeper uses `policy` for lease loss; operators act via the dashboard. |
-| `* --cancel/fail--> terminal` | `operator`, `policy` | Terminal states never count toward the cap. |
+| `queued --begin--> preparing` | `scheduler` | Chỉ bên trong transaction admission, sau khi đã cấp lease. |
+| `preparing --advance--> coding` | `orchestrator` | Được mở hoạt động nhờ mức sẵn sàng của VTX-6/8, không phải VTX-5. |
+| `* --schedule_retry--> retry_wait` | `policy` | Ngân sách là quyết định của VTX-11. |
+| `retry_wait --retry_due--> resume` | `scheduler`, `policy` | Scheduler quét các dòng có `retry_due_at <= now` ở mỗi nhịp. |
+| `* --block--> blocked` | `operator`, `policy` | Sweeper dùng `policy` khi mất lease; người vận hành thao tác qua dashboard. |
+| `* --cancel/fail--> terminal` | `operator`, `policy` | Các trạng thái kết thúc không bao giờ được tính vào giới hạn. |
 
-### Slot accounting
+### Hạch toán slot
 
-A slot is held from lease grant until the run is terminal **and** the coding agent is confirmed stopped. `blocked` with `error_code='lease_lost'` keeps counting, because the agent may still be running — the conservative reading of FR-SCH-004. The operator's `cancel` or a confirmed agent-exit event from VTX-7 frees it.
+Một slot được giữ từ lúc cấp lease cho tới khi lượt chạy ở trạng thái kết thúc **và** agent lập trình được xác nhận đã dừng. Trạng thái `blocked` với `error_code='lease_lost'` vẫn tiếp tục được tính, vì agent có thể vẫn đang chạy — cách hiểu thận trọng của FR-SCH-004. Lệnh `cancel` của người vận hành hoặc sự kiện xác nhận agent đã thoát từ VTX-7 sẽ giải phóng slot.
 
-Downstream stages (`verifying`, `qa`, `quality_gate`, `pr_draft`) hold a lease for fencing, but this spec **narrows** the prior advise's "only coding occupies a slot" rule for MVP safety: any nonterminal run with a live lease counts, so the cap is a ceiling on *concurrent pipeline executions*. STAKEHOLDER flag S-5.1 records the looser coding-only alternative.
+Các giai đoạn phía sau (`verifying`, `qa`, `quality_gate`, `pr_draft`) vẫn giữ lease để fencing, nhưng đặc tả này **thu hẹp** quy tắc "chỉ giai đoạn coding chiếm slot" trong khuyến nghị trước đó, vì an toàn cho MVP: bất kỳ lượt chạy chưa kết thúc nào còn lease sống đều được tính, nên giới hạn là mức trần cho *các lượt thực thi đường ống đồng thời*. Cờ STAKEHOLDER S-5.1 ghi lại phương án nới lỏng hơn là chỉ tính giai đoạn coding.
 
-## Operational notes / Failure handling
+## Ghi chú vận hành / Xử lý sự cố
 
-| Failure | Handling |
+| Sự cố | Cách xử lý |
 |---|---|
-| Admission transaction crashes mid-commit | Rollback leaves the run `queued`; the next tick re-admits. Lease/epoch bump is inside the transaction, so replay is idempotent. |
-| Scheduler replica crashes | `SKIP LOCKED` releases candidates; heartbeats go stale so `/operator/workers` shows `down`; another replica continues. |
-| Agent worker dies mid-coding | Lease lapses → sweeper blocks the run (`policy`, `lease_lost`) and emits `run.lease_lost.v1`; slot stays held until operator cancel or agent-exit confirmation. |
-| `retry_due_at` due | Sweeper calls `TransitionRun(retry_due, actor=scheduler)` and resumes into `resume_state`. |
-| Deferred promotion crash | Claim and run creation share one transaction; replay re-claims nothing because `disposition` flipped inside it. |
-| Poison candidate | Not retried silently: the run stays `queued`, the error is logged with `correlation_id`, and three consecutive failed admissions block the run with `error_code=admission_failed` (bounded per FR-ERR-001). |
+| Transaction admission sự cố giữa lúc commit | Rollback để lượt chạy ở `queued`; nhịp kế tiếp kết nạp lại. Việc tăng lease/epoch nằm trong transaction nên phát lại vẫn idempotent. |
+| Replica scheduler bị chết | `SKIP LOCKED` giải phóng các ứng viên; heartbeat trở nên cũ nên `/operator/workers` hiển thị `down`; replica khác tiếp tục. |
+| Worker agent chết giữa lúc coding | Lease hết hạn → sweeper chặn lượt chạy (`policy`, `lease_lost`) và phát `run.lease_lost.v1`; slot vẫn bị giữ cho tới khi người vận hành huỷ hoặc có xác nhận agent đã thoát. |
+| `retry_due_at` đã đến hạn | Sweeper gọi `TransitionRun(retry_due, actor=scheduler)` và khôi phục về `resume_state`. |
+| Sự cố khi thăng hạng intent bị hoãn | Việc nhận intent và tạo lượt chạy dùng chung một transaction; phát lại không nhận lại gì vì `disposition` đã được lật bên trong transaction đó. |
+| Ứng viên độc hại/lỗi | Không thử lại một cách âm thầm: lượt chạy vẫn ở `queued`, lỗi được ghi log kèm `correlation_id`, và ba lần kết nạp thất bại liên tiếp sẽ chặn lượt chạy với `error_code=admission_failed` (có giới hạn theo FR-ERR-001). |
 
-## Test matrix
+## Ma trận kiểm thử
 
-| ID | Scenario | Type |
+| ID | Kịch bản | Loại |
 |---|---|---|
-| SCH-01 | 5 queued runs ⇒ exactly 3 admitted, 2 stay queued, `live_slots=3` | pgx integration |
-| SCH-02 | Two replicas race 6 runs ⇒ live count never > 3, no duplicate `task_run_events.version` | 2-process integration |
-| SCH-03 | `begin` without a lease ⇒ `ErrStaleLease`; with a lease ⇒ `preparing` | unit |
-| SCH-04 | Stale worker renew/transition at old epoch ⇒ zero rows / `ErrStaleLease` | integration |
-| SCH-05 | Lease lapse ⇒ sweeper blocks, event emitted, slot still counted | integration |
-| SCH-06 | Active run + new intent ⇒ deferred; on completion the promoter creates a new queued run FIFO | integration |
-| SCH-07 | Kill mid-admission ⇒ run `queued`, no partial lease or events | fault injection |
-| SCH-08 | `retry_due_at` past ⇒ resumes the correct `resume_state` | integration |
-| SCH-09 | Heartbeat staleness ⇒ `/operator/workers` reports `down` after 3× interval | integration |
-| SCH-10 | Jira guard `on` + fetch failure ⇒ not admitted; `off` ⇒ admitted | unit + fake |
+| SCH-01 | 5 lượt chạy queued ⇒ đúng 3 được kết nạp, 2 vẫn queued, `live_slots=3` | pgx integration |
+| SCH-02 | Hai replica tranh nhau 6 lượt chạy ⇒ số slot sống không bao giờ > 3, không trùng `task_run_events.version` | 2-process integration |
+| SCH-03 | `begin` không có lease ⇒ `ErrStaleLease`; có lease ⇒ `preparing` | unit |
+| SCH-04 | Worker cũ gia hạn/chuyển trạng thái ở epoch cũ ⇒ không dòng nào / `ErrStaleLease` | integration |
+| SCH-05 | Lease hết hạn ⇒ sweeper chặn, sự kiện được phát, slot vẫn được tính | integration |
+| SCH-06 | Có lượt chạy hoạt động + intent mới ⇒ bị hoãn; khi hoàn tất, promoter tạo lượt chạy queued mới theo FIFO | integration |
+| SCH-07 | Kill giữa lúc admission ⇒ lượt chạy `queued`, không có lease hay sự kiện dở dang | fault injection |
+| SCH-08 | `retry_due_at` đã qua ⇒ khôi phục đúng `resume_state` | integration |
+| SCH-09 | Heartbeat cũ ⇒ `/operator/workers` báo `down` sau 3× khoảng nhịp | integration |
+| SCH-10 | Jira guard `on` + fetch lỗi ⇒ không được kết nạp; `off` ⇒ được kết nạp | unit + fake |
 
-## Open items
+## Hạng mục mở
 
-| ID | Question | Disposition |
+| ID | Câu hỏi | Hướng xử lý |
 |---|---|---|
-| S-5.1 | Slot = any live-lease nonterminal run (this spec) vs coding stage only (prior advise)? | **STAKEHOLDER** — conservative recommended for MVP; relaxing later is additive. |
-| S-5.2 | `SCHEDULER_JIRA_GUARD` default and whether `blocked by` links block admission? | **STAKEHOLDER** (OD-01 dependent); shipped `off`. |
-| S-5.3 | Lease TTL for downstream (non-coding) stages: same 120 s or per-stage? | **DECIDED** — single `LEASE_TTL` and identical renewal cadence; revisit with real timings (NFR-PERF-001 TBD). |
-| S-5.4 | Scheduler placement: in-process service in `cmd/worker` vs Temporal workflow? | **DECIDED** — in-process loop in `cmd/worker`, independent lifecycle per FR-EVT-006; Temporal orchestration is a later phase. |
-| S-5.5 | Admission priority beyond FIFO (Jira priority)? | **DECIDED** — FIFO for MVP; priority is an additive `ORDER BY` change. |
+| S-5.1 | Slot = mọi lượt chạy chưa kết thúc còn lease sống (đặc tả này) hay chỉ giai đoạn coding (khuyến nghị trước đó)? | **STAKEHOLDER** — khuyến nghị phương án thận trọng cho MVP; nới lỏng sau này là thay đổi bổ sung. |
+| S-5.2 | Giá trị mặc định của `SCHEDULER_JIRA_GUARD` và liệu các liên kết `blocked by` có chặn admission? | **STAKEHOLDER** (phụ thuộc OD-01); phát hành với `off`. |
+| S-5.3 | Lease TTL cho các giai đoạn phía sau (không phải coding): giữ 120 giây hay theo từng giai đoạn? | **DECIDED** — một `LEASE_TTL` duy nhất và cùng nhịp gia hạn; sẽ xem lại khi có số đo thực tế (NFR-PERF-001 chưa chốt). |
+| S-5.4 | Vị trí đặt scheduler: service trong tiến trình `cmd/worker` hay Temporal workflow? | **DECIDED** — vòng lặp trong tiến trình `cmd/worker`, vòng đời độc lập theo FR-EVT-006; điều phối bằng Temporal là giai đoạn sau. |
+| S-5.5 | Ưu tiên admission ngoài FIFO (theo độ ưu tiên Jira)? | **DECIDED** — FIFO cho MVP; ưu tiên là thay đổi bổ sung ở `ORDER BY`. |
 
-## Related
+## Liên quan
 
 - [Home](Home)
 - [Architecture](Architecture)
-- [Task Registry](Task-Registry)
-- [Worktree Lifecycle](Worktree-Lifecycle)
-- [Agent Runtime](Agent-Runtime)
-- [Retry Orchestration](Retry-Orchestration)
-- [Orchestrator Extension](Orchestrator-Extension)
+- [Sổ đăng ký tác vụ](Task-Registry)
+- [Vòng đời worktree](Worktree-Lifecycle)
+- [Môi trường chạy agent](Agent-Runtime)
+- [Điều phối thử lại](Retry-Orchestration)
+- [Tiện ích mở rộng Orchestrator](Orchestrator-Extension)

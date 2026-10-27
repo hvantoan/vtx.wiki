@@ -1,10 +1,10 @@
-# Jira Webhook Intake & Deduplication
+# Tiếp nhận webhook Jira (Jira Webhook Intake)
 
-> **Area:** Operations · **Source:** [docs/runbooks/jira-webhook-intake.md](https://github.com/hvantoan/vtx/blob/main/docs/runbooks/jira-webhook-intake.md)
+> **Khu vực:** Vận hành · **Nguồn:** [docs/runbooks/jira-webhook-intake.md](https://github.com/hvantoan/vtx/blob/main/docs/runbooks/jira-webhook-intake.md)
 
-## Overview
+## Tổng quan
 
-Jira Cloud webhooks are the entry point for automated work (VTX-2 / SPEC-AUTO-01):
+Webhook của Jira Cloud là điểm vào cho công việc tự động (VTX-2 / SPEC-AUTO-01):
 
 ```
 Jira Cloud ──HTTPS──▶ gateway (nginx :49443) ──▶ backend (:49080)
@@ -13,77 +13,81 @@ Jira Cloud ──HTTPS──▶ gateway (nginx :49443) ──▶ backend (:49080
                      rewrite → /api/v1/…            tx: inbox+intent+outbox
 ```
 
-Three guarantees shape every operational decision:
+Ba bảo đảm định hình mọi quyết định vận hành:
 
-- **Dedup key:** `(jira_site_id, issue_id, changelog_id, target_status_id)` — one intent per transition, however often Jira redelivers.
-- **Single transaction:** an accepted event commits `jira_webhook_inbox` + `execution_intents` + `outbox_events` atomically (`pgx.Tx` via `WithTx`).
-- **Retryable failure writes no inbox row.** A 503 leaves the dedup key unclaimed, so redelivery reprocesses cleanly. Ignorable traffic returns 202, because sustained 4xx makes Jira auto-disable the webhook.
+- **Khóa dedup:** `(jira_site_id, issue_id, changelog_id, target_status_id)` — một intent cho mỗi lần chuyển trạng thái, bất kể Jira gửi lại bao nhiêu lần.
+- **Một transaction duy nhất:** một sự kiện được chấp nhận commit `jira_webhook_inbox` + `execution_intents` + `outbox_events` một cách nguyên tử (`pgx.Tx` qua `WithTx`).
+- **Lỗi có thể thử lại thì không ghi dòng inbox nào.** Một phản hồi 503 để khóa dedup chưa được chiếm, nên lần gửi lại sẽ xử lý sạch sẽ. Lưu lượng có thể bỏ qua trả về 202, vì 4xx kéo dài khiến Jira tự động vô hiệu hóa webhook.
 
-## Prerequisites / Configuration
+## Điều kiện tiên quyết / Cấu hình
 
-### Verified tenant configuration
+### Cấu hình tenant đã xác minh
 
-| Setting | Value | Verified |
+| Thiết lập | Giá trị | Đã xác minh |
 |---|---|---|
 | `JIRA_BASE_URL` | `https://vtxsolution.atlassian.net` | 2026-10-15 |
 | `JIRA_SITE_ID` | `vtxsolution.atlassian.net` | 2026-10-15 |
-| `start_status_ids` (project VTX) | **`10007`** ("Ready To Develope", all issue types) | `GET /rest/api/3/project/VTX/statuses` |
+| `start_status_ids` (dự án VTX) | **`10007`** ("Ready To Develope", mọi issue type) | `GET /rest/api/3/project/VTX/statuses` |
 
-The Jira UI's transition `id=2` for "Ready To Develope" is the **transition** ID,
-not the status ID; status IDs here are `10000+`. Re-verify before any status change:
+Transition `id=2` của "Ready To Develope" trong UI Jira là ID của **transition**,
+không phải ID trạng thái; các status ID ở đây nằm trong dải `10000+`. Hãy xác
+minh lại trước bất kỳ thay đổi trạng thái nào:
 
 ```bash
 curl -u "$JIRA_API_EMAIL:$JIRA_API_TOKEN" "$JIRA_BASE_URL/rest/api/3/status"
 ```
 
-### Intake policy: exactly one source of truth
+### Chính sách tiếp nhận: đúng một nguồn chân lý
 
-1. **YAML (production path):** `infra/compose/config/jira.yaml`, mounted as
-   `JIRA_CONFIG_PATH=/etc/vtx/jira.yaml`. Startup validation is strict and
-   fail-closed: unparseable file, unknown keys, empty projects, or
-   empty/duplicate/non-numeric `start_status_ids` are fatal.
-2. **Legacy env (migration window only):** `JIRA_PROJECT_ALLOWLIST` x
-   `JIRA_READY_TO_DEV_STATUS_ID`, valid only while `JIRA_CONFIG_PATH` is unset;
-   setting both is a startup error.
+1. **YAML (đường chạy production):** `infra/compose/config/jira.yaml`, được mount
+   thành `JIRA_CONFIG_PATH=/etc/vtx/jira.yaml`. Việc kiểm tra lúc khởi động là
+   nghiêm ngặt và fail-closed: tệp không phân tích được, khóa lạ, danh sách dự
+   án rỗng, hoặc `start_status_ids` rỗng/trùng/không phải số đều là lỗi fatal.
+2. **Env kế thừa (chỉ trong cửa sổ migration):** `JIRA_PROJECT_ALLOWLIST` x
+   `JIRA_READY_TO_DEV_STATUS_ID`, chỉ có hiệu lực khi `JIRA_CONFIG_PATH` chưa
+   được đặt; đặt cả hai là lỗi lúc khởi động.
 
-Local stack: `cp .env.example .env`, `infra/compose/nginx/gen_certs.sh`,
-`make compose-up`; E2E matrix: `./infra/scripts/test-jira-webhook.sh`.
+Stack cục bộ: `cp .env.example .env`, `infra/compose/nginx/gen_certs.sh`,
+`make compose-up`; ma trận E2E: `./infra/scripts/test-jira-webhook.sh`.
 
-## Procedure
+## Quy trình
 
-### 1. Configure the Jira webhook
+### 1. Cấu hình webhook Jira
 
-1. Open **System → Webhooks** in Jira Administration (availability on the Free
-   plan varies by tenant — confirm first).
-2. Create a webhook: **URL**
-   `https://<public-host>/webhooks/<WEBHOOK_PATH_SECRET_PRIMARY>/jira`, event
-   `Issue updated` (with changelog), JQL `project = VTX`.
-3. Add no custom headers — auth is the URL path secret (layer 1) plus the
-   gateway-injected internal token (layer 2).
+1. Mở **System → Webhooks** trong Jira Administration (khả năng có mục này trên
+   gói Free tùy tenant — hãy xác nhận trước).
+2. Tạo webhook: **URL**
+   `https://<public-host>/webhooks/<WEBHOOK_PATH_SECRET_PRIMARY>/jira`, sự kiện
+   `Issue updated` (kèm changelog), JQL `project = VTX`.
+3. Không thêm header tùy chỉnh nào — xác thực là path secret trong URL (lớp 1)
+   cộng với token nội bộ do gateway chèn vào (lớp 2).
 
-### 2. Migrate env → YAML (production rollout order)
+### 2. Chuyển env → YAML (thứ tự triển khai production)
 
-1. Write `jira.yaml` with resolved `start_status_ids`, verified against the
-   tenant as shown above.
-2. Deploy with `JIRA_CONFIG_PATH` set **and** the legacy keys removed in the
-   same release; dual control aborts startup if both are present.
-3. First healthy boot logs
+1. Viết `jira.yaml` với `start_status_ids` đã được xác định, đã xác minh với
+   tenant như mô tả ở trên.
+2. Triển khai với `JIRA_CONFIG_PATH` được đặt **và** các khóa kế thừa bị gỡ
+   trong cùng một bản phát hành; cơ chế kiểm soát kép sẽ hủy khởi động nếu cả
+   hai cùng tồn tại.
+3. Lần khởi động lành mạnh đầu tiên ghi log
    `jira intake config source=yaml projects=[...] status_ids=[...]`.
-4. Rollback = revert to the previous release (env keys restored).
+4. Rollback = quay lại bản phát hành trước (khôi phục các khóa env).
 
-### 3. Rotate secrets (overlap, never reverse the order)
+### 3. Xoay vòng bí mật (chồng lấn, không bao giờ đảo thứ tự)
 
-1. Set `WEBHOOK_PATH_SECRET_SECONDARY=<new-secret>` in `.env`.
-2. `make compose-up` — the gateway accepts **both** secrets.
-3. Update the webhook URL in Jira Admin to the new secret path.
-4. Confirm deliveries on the new path (`outcome='accepted'`, masked access log).
-5. Clear `SECONDARY`, promote `PRIMARY` to the new value, `make compose-up`.
-   Only now is the old secret retired — zero delivery loss.
+1. Đặt `WEBHOOK_PATH_SECRET_SECONDARY=<new-secret>` trong `.env`.
+2. `make compose-up` — gateway chấp nhận **cả hai** bí mật.
+3. Cập nhật URL webhook trong Jira Admin sang đường dẫn bí mật mới.
+4. Xác nhận các lần gửi trên đường dẫn mới (`outcome='accepted'`, access log đã
+   được che).
+5. Xóa `SECONDARY`, nâng `PRIMARY` lên giá trị mới, `make compose-up`. Chỉ đến
+   lúc này bí mật cũ mới được loại bỏ — không mất mát lần gửi nào.
 
-Apply the same overlap to `GATEWAY_INTERNAL_AUTH_TOKEN`: backend accepts the new
-token first, then update gateway env, then restart the gateway.
+Áp dụng cách chồng lấn tương tự cho `GATEWAY_INTERNAL_AUTH_TOKEN`: backend chấp
+nhận token mới trước, sau đó cập nhật env của gateway, rồi khởi động lại
+gateway.
 
-### 4. Deploy to production
+### 4. Triển khai lên production
 
 ```bash
 docker compose --env-file .env \
@@ -91,12 +95,13 @@ docker compose --env-file .env \
   -f infra/compose/docker-compose.prod.yml up -d
 ```
 
-The overlay removes every host port except the gateway's 49443; the backend
-bearer token is a credential, not a boundary, so publishing 49080 bypasses layer-1 validation.
+Overlay gỡ bỏ mọi cổng host trừ 49443 của gateway; bearer token của backend là
+một thông tin xác thực, không phải một ranh giới, nên việc publish 49080 sẽ vô
+hiệu hóa việc kiểm tra lớp 1.
 
-## Verification
+## Kiểm chứng
 
-1. **Only the gateway is published.**
+1. **Chỉ gateway được publish.**
 
    ```bash
    docker compose --env-file .env -f infra/compose/docker-compose.yml \
@@ -107,74 +112,75 @@ bearer token is a credential, not a boundary, so publishing 49080 bypasses layer
    # expected: connection refused
    ```
 
-2. **Delivery succeeds.** Move a VTX issue to "Ready To Develope"; Jira records
-   a successful delivery and the backend returns 202 `accepted`.
-3. **Dedup and rows.** Replay the delivery (expect 200 `duplicate` with the
-   existing `intent_id`), then confirm one `jira_webhook_inbox` row, one
-   `webhook_receipts` row per request, and exactly one unpublished
-   `execution_intent.created.v1` outbox row.
+2. **Gửi thành công.** Chuyển một issue VTX sang "Ready To Develope"; Jira ghi
+   nhận một lần gửi thành công và backend trả về 202 `accepted`.
+3. **Dedup và các dòng dữ liệu.** Phát lại lần gửi (kỳ vọng 200 `duplicate` kèm
+   `intent_id` đã có), rồi xác nhận có một dòng `jira_webhook_inbox`, một dòng
+   `webhook_receipts` cho mỗi request, và đúng một dòng outbox
+   `execution_intent.created.v1` chưa publish.
 
-### Response / disposition map
+### Bảng ánh xạ phản hồi / disposition
 
-| HTTP | disposition | meaning |
+| HTTP | disposition | ý nghĩa |
 |---|---|---|
-| 202 | `accepted` | intent + outbox committed |
-| 200 | `duplicate` | same transition redelivered; returns existing `intent_id` |
-| 202 | `ignored_stale` | Jira re-fetch: issue no longer in a start status |
-| 202 | `ignored_scope` | non-status event, project not configured, missing changelog, or authoritative identity mismatch (forged payload) |
-| 422 | `invalid_transition` | target is not a configured `start_status_id`; receipt only, no inbox row or intent |
-| 400 | — | wrong Content-Type or malformed JSON |
-| 401 | — | missing/invalid internal token |
+| 202 | `accepted` | intent + outbox đã commit |
+| 200 | `duplicate` | cùng một lần chuyển trạng thái được gửi lại; trả về `intent_id` đã có |
+| 202 | `ignored_stale` | Jira đọc lại: issue không còn ở trạng thái bắt đầu |
+| 202 | `ignored_scope` | sự kiện không phải thay đổi trạng thái, dự án chưa cấu hình, thiếu changelog, hoặc danh tính có thẩm quyền không khớp (payload giả mạo) |
+| 422 | `invalid_transition` | đích không phải `start_status_id` đã cấu hình; chỉ ghi receipt, không có dòng inbox hay intent |
+| 400 | — | sai Content-Type hoặc JSON sai định dạng |
+| 401 | — | thiếu/không hợp lệ internal token |
 | 413 | — | payload > 256 KiB |
-| 503 | — | Jira API or DB transient failure; Jira redelivers |
+| 503 | — | lỗi tạm thời của Jira API hoặc DB; Jira sẽ gửi lại |
 
-## Troubleshooting / Failure modes
+## Xử lý sự cố / Các kiểu lỗi
 
-| Symptom | Cause | Recovery |
+| Triệu chứng | Nguyên nhân | Khắc phục |
 |---|---|---|
-| 403 at gateway | wrong/stale path secret | compare the Jira webhook URL with `WEBHOOK_PATH_SECRET_PRIMARY` |
-| 401 from backend | gateway/backend env mismatch | `GATEWAY_INTERNAL_AUTH_TOKEN` must match in both |
-| Sustained 503 | Jira API or database down | Jira auto-redelivers; fix upstream; no manual replay |
-| `startup fail: GATEWAY_INTERNAL_AUTH_TOKEN …` | token unset or equal to `API_AUTH_TOKEN` | set a distinct high-entropy token |
-| Duplicate intents for one transition | impossible via the unique index — suspect `changelog_id` reuse | inspect `jira_webhook_inbox` rows |
+| 403 tại gateway | path secret sai/cũ | so sánh URL webhook Jira với `WEBHOOK_PATH_SECRET_PRIMARY` |
+| 401 từ backend | env gateway/backend không khớp | `GATEWAY_INTERNAL_AUTH_TOKEN` phải khớp ở cả hai |
+| 503 kéo dài | Jira API hoặc cơ sở dữ liệu đang sập | Jira tự gửi lại; khắc phục phía upstream; không phát lại thủ công |
+| `startup fail: GATEWAY_INTERNAL_AUTH_TOKEN …` | token chưa đặt hoặc bằng `API_AUTH_TOKEN` | đặt một token riêng biệt có độ ngẫu nhiên cao |
+| Trùng intent cho một lần chuyển trạng thái | không thể xảy ra nhờ unique index — nghi ngờ việc dùng lại `changelog_id` | kiểm tra các dòng `jira_webhook_inbox` |
 
-### Outbox contract (for VTX-3 consumers)
+### Hợp đồng outbox (cho các consumer VTX-3)
 
-Every accepted transition publishes exactly one row:
+Mỗi lần chuyển trạng thái được chấp nhận publish đúng một dòng:
 
-- `event_type` = `execution_intent.created.v1`; `intent_id` → `execution_intents.intent_id` with `status='pending'`.
-- `payload` JSONB: `event_id`, `intent_id`, `issue_id`, `issue_key`, `jira_site_id`, `changelog_id`, `target_status_id`, `occurred_at`, `occurred_at_source`, `correlation_id`. `occurred_at` is RFC3339 UTC (envelope timestamp, else `received_at`; the source is recorded). `changelog_id` is the Jira `changelog.id`, not a workflow transition ID. No credentials or raw body are stored.
+- `event_type` = `execution_intent.created.v1`; `intent_id` → `execution_intents.intent_id` với `status='pending'`.
+- `payload` JSONB: `event_id`, `intent_id`, `issue_id`, `issue_key`, `jira_site_id`, `changelog_id`, `target_status_id`, `occurred_at`, `occurred_at_source`, `correlation_id`. `occurred_at` là RFC3339 UTC (timestamp của envelope, nếu không có thì dùng `received_at`; nguồn được ghi lại). `changelog_id` là `changelog.id` của Jira, không phải ID transition của workflow. Không lưu thông tin xác thực hay body thô.
 
-`published_at IS NULL` marks undelivered events (`idx_outbox_events_unpublished`); a consumer polls, publishes, then stamps it.
+`published_at IS NULL` đánh dấu các sự kiện chưa được phân phối
+(`idx_outbox_events_unpublished`); consumer sẽ poll, publish, rồi đóng dấu.
 
-### Audit receipts and retention
+### Biên nhận kiểm toán và thời hạn lưu
 
-Every authenticated request appends a `webhook_receipts` row (outcome,
-`reason_code`, `request_id`, `payload_hash`, plus `issue_key` when the envelope
-parsed), including malformed bodies and wrong-target transitions. Writes are
-best-effort: a failure logs an error but never changes the response. 401/403
-requests are rejected by `GatewayAuthMiddleware` before the handler and write
-nothing.
+Mọi request đã xác thực đều thêm một dòng `webhook_receipts` (outcome,
+`reason_code`, `request_id`, `payload_hash`, kèm `issue_key` khi envelope phân
+tích được), bao gồm cả body sai định dạng và các lần chuyển trạng thái sai đích.
+Việc ghi là best-effort: nếu thất bại chỉ ghi log lỗi nhưng không bao giờ thay
+đổi phản hồi. Các request 401/403 bị `GatewayAuthMiddleware` từ chối trước khi
+tới handler và không ghi gì.
 
-`ignored_scope`, `invalid_transition`, and `rejected` rows older than 7 days are
-deleted by a 6-hour ticker in `cmd/api`; `accepted`, `duplicate`,
-`ignored_stale`, `failed_retryable`, and all `jira_webhook_inbox` rows are kept
-as the audit record.
+Các dòng `ignored_scope`, `invalid_transition`, và `rejected` cũ hơn 7 ngày bị
+xóa bởi một ticker 6 giờ trong `cmd/api`; các dòng `accepted`, `duplicate`,
+`ignored_stale`, `failed_retryable`, và toàn bộ dòng `jira_webhook_inbox` được
+giữ lại làm hồ sơ kiểm toán.
 
-### Secret hygiene
+### Vệ sinh bí mật
 
-- The path secret lives only in the nginx `map`; `rewrite … break` strips it
-  before proxying, and access logs emit `$masked_uri` (`/webhooks/***/jira`).
-- `GATEWAY_INTERNAL_AUTH_TOKEN` is gateway-injected, never client-supplied, and
-  asserted distinct from `API_AUTH_TOKEN` at startup.
-- `infra/compose/nginx/certs/` is gitignored; `check-boundaries.sh` greps all
-  `PRIVATE KEY` PEM forms.
+- Path secret chỉ tồn tại trong `map` của nginx; `rewrite … break` loại bỏ nó
+  trước khi proxy, và access log phát ra `$masked_uri` (`/webhooks/***/jira`).
+- `GATEWAY_INTERNAL_AUTH_TOKEN` do gateway chèn vào, không bao giờ do client
+  cung cấp, và được khẳng định là khác `API_AUTH_TOKEN` lúc khởi động.
+- `infra/compose/nginx/certs/` nằm trong gitignore; `check-boundaries.sh` grep
+  mọi dạng PEM chứa `PRIVATE KEY`.
 
-## Related
+## Liên quan
 
-- [Home](Home)
-- [Architecture](Architecture)
-- [Task-Registry](Task-Registry)
-- [Jira-Master-Poller](Jira-Master-Poller)
-- [Scheduler](Scheduler)
-- [Decisions](Decisions)
+- [Trang chủ](Home)
+- [Kiến trúc](Architecture)
+- [Sổ đăng ký tác vụ](Task-Registry)
+- [Jira Master Poller](Jira-Master-Poller)
+- [Bộ lập lịch](Scheduler)
+- [Các quyết định](Decisions)

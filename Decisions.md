@@ -1,64 +1,64 @@
-# Decisions (ADR log)
+# Quyết định (Decisions) — nhật ký ADR
 
-> **Sources:** [docs/tech-stack.md](https://github.com/hvantoan/vtx/blob/main/docs/tech-stack.md) · [docs/decisions/](https://github.com/hvantoan/vtx/tree/main/docs/decisions)
+> **Nguồn:** [docs/tech-stack.md](https://github.com/hvantoan/vtx/blob/main/docs/tech-stack.md) · [docs/decisions/](https://github.com/hvantoan/vtx/tree/main/docs/decisions)
 
-Technical ADRs 0001–0005 are summarized below; the product-level decision on UI-first configuration is recorded in full.
+Các ADR kỹ thuật 0001–0005 được tóm tắt bên dưới; quyết định cấp sản phẩm về cấu hình ưu tiên UI được ghi lại đầy đủ.
 
 ---
 
-## ADR index
+## Danh mục ADR
 
-| ADR | Decision | Status |
+| ADR | Quyết định | Trạng thái |
 |---|---|---|
-| ADR-0001 | Goose for database migrations | Accepted |
-| ADR-0002 | Go standard library `log/slog` | Accepted |
-| ADR-0003 | Chi router for HTTP transport | Accepted |
-| ADR-0004 | NDJSON framing for agent IPC | Accepted |
-| ADR-0005 | Go module isolation without `go.work` | Accepted |
-| DEC-2026-10-15 | UI-first configuration for Dev/BA personas | Accepted |
+| ADR-0001 | Goose cho migration cơ sở dữ liệu | Accepted |
+| ADR-0002 | `log/slog` của thư viện chuẩn Go | Accepted |
+| ADR-0003 | Router Chi cho tầng truyền tải HTTP | Accepted |
+| ADR-0004 | Đóng khung NDJSON cho IPC của agent | Accepted |
+| ADR-0005 | Cách ly module Go không dùng `go.work` | Accepted |
+| DEC-2026-10-15 | Cấu hình ưu tiên UI cho nhân sự Dev/BA | Accepted |
 
-Details for ADR-0001…0005 are in [Tech Stack](Tech-Stack#architecture-decision-records-summary).
+Chi tiết ADR-0001…0005 nằm trong [Công nghệ sử dụng](Tech-Stack#architecture-decision-records-summary).
 
 ---
 
-## UI-first configuration — target personas Dev & BA
+## Cấu hình ưu tiên UI — đối tượng mục tiêu Dev & BA
 
-**Date:** 2026-10-15 · **Status:** Accepted · **Epic:** VTX-1
-**Source:** [docs/decisions/2026-10-15-ui-first-configuration.md](https://github.com/hvantoan/vtx/blob/main/docs/decisions/2026-10-15-ui-first-configuration.md)
+**Ngày:** 2026-10-15 · **Trạng thái:** Accepted · **Epic:** VTX-1
+**Nguồn:** [docs/decisions/2026-10-15-ui-first-configuration.md](https://github.com/hvantoan/vtx/blob/main/docs/decisions/2026-10-15-ui-first-configuration.md)
 
-### Context
+### Bối cảnh
 
-VTX-2 (Jira webhook intake) shipped with environment-variable configuration. The platform's target users are **Dev and BA personas** — strong analysts, not infrastructure engineers.
+VTX-2 (tiếp nhận webhook Jira) được phát hành với cấu hình bằng biến môi trường. Người dùng mục tiêu của nền tảng là **nhân sự Dev và BA** — những nhà phân tích giỏi, không phải kỹ sư hạ tầng.
 
-### Decision
+### Quyết định
 
-All **business-facing configuration** must be manageable through the UI, not via environment variables, `.env` files, or shell access.
+Mọi **cấu hình hướng nghiệp vụ** phải có thể quản lý qua UI, không thông qua biến môi trường, tệp `.env` hay truy cập shell.
 
-### Rationale
+### Lý do
 
-Users operate at the requirement/pipeline level: project allowlists, status mappings ("which Jira status triggers intake"), webhook registration, retry/schedule policies, preview/QA settings. Requiring them to edit `.env`, restart containers, or rotate secrets via `docker compose` blocks adoption and invites misconfiguration of a security-sensitive pipeline.
+Người dùng làm việc ở cấp yêu cầu/đường ống: danh sách project được phép, ánh xạ trạng thái (“trạng thái Jira nào kích hoạt tiếp nhận”), đăng ký webhook, chính sách thử lại/lịch chạy, cài đặt preview/QA. Việc buộc họ phải sửa `.env`, khởi động lại container hay luân chuyển secret qua `docker compose` cản trở việc áp dụng và dễ dẫn tới cấu hình sai trên một đường ống nhạy cảm về bảo mật.
 
-Environment variables remain correct for **deploy-time infrastructure secrets** (DB credentials, `GATEWAY_INTERNAL_AUTH_TOKEN`, API tokens) — set once by the deployer, never touched by Dev/BA operators.
+Biến môi trường vẫn là lựa chọn đúng cho **secret hạ tầng ở thời điểm triển khai** (thông tin đăng nhập DB, `GATEWAY_INTERNAL_AUTH_TOKEN`, token API) — do người triển khai đặt một lần, người vận hành Dev/BA không bao giờ đụng tới.
 
-### Scope split
+### Phân tách phạm vi
 
-| Layer | Mechanism | Owner |
+| Lớp | Cơ chế | Chủ sở hữu |
 |---|---|---|
-| Business config (project allowlist, status ID mappings, pipeline policies, JQL filters, thresholds) | Admin/Settings UI backed by a `platform_config` table + REST API | Dev/BA operator |
-| Deploy-time infra secrets (DB URL, internal tokens, Jira API token) | Environment / secret store | Deployer (one-time) |
+| Cấu hình nghiệp vụ (danh sách project được phép, ánh xạ status ID, chính sách đường ống, bộ lọc JQL, ngưỡng) | UI Admin/Settings dựa trên bảng `platform_config` + REST API | Người vận hành Dev/BA |
+| Secret hạ tầng thời điểm triển khai (DB URL, token nội bộ, token Jira API) | Biến môi trường / kho secret | Người triển khai (một lần) |
 
-### Consequences
+### Hệ quả
 
-1. VTX-13 (Operations Dashboard) absorbs a Settings/Configuration surface: config CRUD, validation, masked secret display, audit trail.
-2. `platform_config` (key-value, versioned) and `GET/PUT /api/v1/config/*` become required scope. Environment values act as bootstrap defaults; UI-managed rows override at runtime.
-3. VTX-2 env wiring (`JIRA_PROJECT_ALLOWLIST`, `JIRA_READY_TO_DEV_STATUS_ID`, webhook secrets) stays valid for MVP but should move behind UI management; status-ID verification and secret rotation become guided UI flows.
-4. Config changes are auditable (who/when/what) and should not require a container restart where avoidable.
+1. VTX-13 (Operations Dashboard) tiếp nhận thêm bề mặt Settings/Configuration: CRUD cấu hình, kiểm tra hợp lệ, hiển thị secret đã che, nhật ký audit.
+2. `platform_config` (key-value, có phiên bản) và `GET/PUT /api/v1/config/*` trở thành phạm vi bắt buộc. Giá trị từ môi trường đóng vai trò mặc định bootstrap; các bản ghi do UI quản lý sẽ ghi đè khi chạy.
+3. Việc nối biến môi trường của VTX-2 (`JIRA_PROJECT_ALLOWLIST`, `JIRA_READY_TO_DEV_STATUS_ID`, secret webhook) vẫn hợp lệ cho MVP nhưng nên chuyển về sau UI quản lý; kiểm chứng status ID và luân chuyển secret trở thành các luồng UI có hướng dẫn.
+4. Thay đổi cấu hình có thể audit (ai/khi nào/cái gì) và không nên yêu cầu khởi động lại container khi có thể tránh được.
 
 ---
 
-## Related
+## Liên quan
 
-- [Home](Home)
-- [Tech Stack](Tech-Stack)
-- [Dashboard](Dashboard)
-- [Jira Webhook Intake](Jira-Webhook-Intake)
+- [Trang chủ](Home)
+- [Công nghệ sử dụng](Tech-Stack)
+- [Bảng điều khiển](Dashboard)
+- [Tiếp nhận webhook Jira](Jira-Webhook-Intake)

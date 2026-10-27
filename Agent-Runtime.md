@@ -1,99 +1,99 @@
-# Agent Runtime — Real Coding Agent Execution
+# Môi trường chạy agent (Agent Runtime) — Thực thi agent lập trình thật
 
-> **Milestone:** VTX-7 · **Status:** Design spec for implementation; contract delta in `contract-drafts/vtx7-8-agent-ipc.md` · **Source:** [docs/design/vtx-7-agent-runtime.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-7-agent-runtime.md)
+> **Mốc:** VTX-7 · **Trạng thái:** Đặc tả thiết kế để triển khai; phần thay đổi hợp đồng nằm trong `contract-drafts/vtx7-8-agent-ipc.md` · **Nguồn:** [docs/design/vtx-7-agent-runtime.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-7-agent-runtime.md)
 
-## Overview
+## Tổng quan
 
-VTX-7 turns the bootstrap IPC double into a real coding-agent runtime while keeping the existing architecture: a Go **supervisor** (`internal/agent`) spawns one Node.js **host** (`apps/agent-runtime`) per run attempt, speaks JSON-RPC 2.0 over NDJSON stdio, and kills the whole process group on teardown.
+VTX-7 biến bản giả lập IPC dùng để khởi động ban đầu thành một môi trường chạy agent lập trình thật, đồng thời giữ nguyên kiến trúc hiện có: một **supervisor** viết bằng Go (`internal/agent`) khởi tạo một **host** Node.js (`apps/agent-runtime`) cho mỗi lần thử của lượt chạy, giao tiếp JSON-RPC 2.0 qua NDJSON trên stdio, và kill toàn bộ process group khi dọn dẹp.
 
-What changes:
+Những gì thay đổi:
 
-1. Pi and OMP adapters stop simulating and shell out to the real agent CLI inside the run worktree (Pi primary, OMP secondary).
-2. The IPC contract moves to **v1.1**: version negotiation, `host/heartbeat` watchdog, `exit` handshake, `test_double` honesty flag, artifacts, and richer `task/event` kinds.
-3. Sessions and streamed events become durable evidence (`agent_sessions`, `agent_events`), so the audit chain `issue → intent → run → session → SHA → PR` holds.
-4. `preparing → coding` becomes operational. VTX-7 flips that hop; VTX-8 flips `coding → verifying`.
+1. Adapter của Pi và OMP ngừng giả lập và gọi thẳng CLI agent thật bên trong worktree của lượt chạy (Pi là chính, OMP là phụ).
+2. Hợp đồng IPC chuyển lên **v1.1**: thương lượng phiên bản, watchdog `host/heartbeat`, bắt tay `exit`, cờ minh bạch `test_double`, artifact, và nhiều loại `task/event` phong phú hơn.
+3. Session và các sự kiện dạng stream trở thành bằng chứng bền vững (`agent_sessions`, `agent_events`), nhờ đó chuỗi kiểm toán `issue → intent → run → session → SHA → PR` được bảo toàn.
+4. Bước chuyển `preparing → coding` trở nên hoạt động được. VTX-7 lật bước chuyển này; VTX-8 lật `coding → verifying`.
 
-## Non-goals
+## Ngoài phạm vi
 
-Scheduler/admission (VTX-5), worktree lifecycle (VTX-4 — VTX-7 consumes an allocated path and never creates one), retry budget policy (VTX-11 — VTX-7 only classifies failures), and QA/gate (VTX-9/10).
+Lập lịch/admission (VTX-5), vòng đời worktree (VTX-4 — VTX-7 dùng một đường dẫn đã được cấp phát và không bao giờ tự tạo worktree), chính sách ngân sách thử lại (VTX-11 — VTX-7 chỉ phân loại lỗi), và QA/cổng (VTX-9/10).
 
-## Scope / Requirements
+## Phạm vi / Yêu cầu
 
-| SRS ID | Requirement | Design decision |
+| SRS ID | Yêu cầu | Quyết định thiết kế |
 |---|---|---|
-| FR-AGT-001 | Agent gets scope, repo/worktree, test baseline; emits artifacts/SHA/logs | `task/execute` carries `task_id=run_id`, `attempt`, `prompt` (built by VTX-6), `workspace_path`, `test_baseline`. **Commit SHA is captured by the Go supervisor** via `gitops.Git.HeadSHA(worktree)` after `succeeded` — never trusted from agent self-report — and written to `task_runs.commit_sha` in the same `TransitionRun` bookkeeping. |
-| FR-AGT-002 | Handshake/version negotiation, cancellation, streaming, process-group cleanup | `initialize` negotiates `protocol_version` and capabilities (`heartbeat_ms`, `max_event_bytes`); mismatch → `-32001` + group kill. Cancellation = `task/cancel` → `AbortController` → SIGTERM → 3 s → SIGKILL, with a terminal `cancelled` result still required. Streaming = `task/event` with per-task `seq`. Cleanup = `Setpgid` + group signals + `cmd.Wait()` + `WaitDelay`, plus the v1.1 ordered drain and watchdog. |
-| FR-AGT-003 | Pi/OMP simulation labelled test double; never real-CLI evidence | `isSimulation` is surfaced as `adapters[].test_double` and `TaskExecuteResult.test_double`, persisted on `agent_sessions.is_test_double`. Consumers treat `true` as proof of IPC plumbing only; real-agent acceptance MUST be NOT VERIFIED when only doubles ran. A real adapter that cannot exec the CLI fails preflight (`-32003`) rather than degrading silently. |
-| FR-REG-005 | Actor authz, version CAS, lease fencing, atomic audit+outbox | The service never writes `task_runs` directly; every state move goes through `RegistryService.TransitionRun` with `Actor=orchestrator`, current version, and the run lease. Agent-side writes are limited to its own tables. |
-| FR-REG-006/007 | State set; unimplemented transitions must not fake success | `preparing → coding` flips operational here; `coding → verifying` stays closed until VTX-8. Failed attempts use `schedule_retry`/`fail`, never a forged `advance`. |
-| FR-ERR-001 | Bounded retry, terminal failure, evidence | **Zero in-band retries**: one `task/execute` = one attempt = one host process. Classification maps to `schedule_retry` (policy actor) or `fail`; every attempt leaves an `agent_sessions` row. |
-| FR-SCH-002 | Lease fencing: stale worker cannot write state or side effects | Receives `(run_id, lease_epoch)` at attempt start; before applying results (commit SHA, advance) it re-validates lease ownership. On `ErrWorktreeLeaseLost`/`ErrStaleEpoch` the attempt is discarded and the host killed with reason `lease_lost`. |
-| FR-SCH-003/004 | Worktree per run, isolation, crash recovery | Validates `workspace_path` via `gitops.CanonicalPath` under `Layout.WorktreeRoot`; refuses escapes (`-32004`, non-retryable). Host crash never deletes the worktree; reconcile stays in VTX-4. |
-| NFR-AUD-001 | Linked audit; no tokens or secrets | Sessions link run → attempt → agent/version/`test_double`/outcome; events are keyed `(session_id, seq)`. Env carries secret **names** only; values are never serialized; stderr is logged with redaction. |
-| NFR-REL-001 | No lost state; replay safe | Host death is detectable (stdout EOF / heartbeat loss) → session `crashed`, run goes `retry_wait`/`failed` via policy — never silently `completed`. Event appends are idempotent on `(session_id, seq)`. |
-| NFR-SEC-001 / NFR-OPS-001 | Least privilege, fail-closed, observable | Child inherits only allowlisted env; supervisor runs the host as the worker user; spawn failures fail closed. slog fields include `run_id`, `session_id`, `agent_type`, `attempt`, `pid`, `pgid`, heartbeat misses, escalation steps; `agent_sessions.status` feeds the dashboard. |
+| FR-AGT-001 | Agent nhận phạm vi, repo/worktree, đường cơ sở kiểm thử; phát ra artifact/SHA/log | `task/execute` mang `task_id=run_id`, `attempt`, `prompt` (do VTX-6 dựng), `workspace_path`, `test_baseline`. **Commit SHA do supervisor Go thu lại** qua `gitops.Git.HeadSHA(worktree)` sau khi nhận `succeeded` — không bao giờ tin vào báo cáo tự khai của agent — và được ghi vào `task_runs.commit_sha` trong cùng phần ghi sổ của `TransitionRun`. |
+| FR-AGT-002 | Bắt tay/thương lượng phiên bản, huỷ, streaming, dọn process group | `initialize` thương lượng `protocol_version` và các năng lực (`heartbeat_ms`, `max_event_bytes`); không khớp → `-32001` + kill cả group. Huỷ = `task/cancel` → `AbortController` → SIGTERM → 3 giây → SIGKILL, nhưng vẫn bắt buộc có kết quả cuối `cancelled`. Streaming = `task/event` với `seq` riêng cho từng task. Dọn dẹp = `Setpgid` + tín hiệu tới group + `cmd.Wait()` + `WaitDelay`, cộng với cơ chế xả theo thứ tự và watchdog của v1.1. |
+| FR-AGT-003 | Giả lập Pi/OMP phải được dán nhãn test double; không bao giờ dùng làm bằng chứng từ CLI thật | `isSimulation` được đưa ra ngoài dưới dạng `adapters[].test_double` và `TaskExecuteResult.test_double`, lưu vào `agent_sessions.is_test_double`. Bên tiêu thụ coi `true` chỉ là bằng chứng cho phần nối IPC; việc nghiệm thu agent thật BẮT BUỘC phải ở trạng thái NOT VERIFIED khi chỉ có double chạy. Adapter thật không exec được CLI sẽ thất bại ở preflight (`-32003`) thay vì suy giảm một cách âm thầm. |
+| FR-REG-005 | Phân quyền actor, CAS phiên bản, lease fencing, kiểm toán + outbox nguyên tử | Service không bao giờ ghi trực tiếp vào `task_runs`; mọi bước chuyển trạng thái đều đi qua `RegistryService.TransitionRun` với `Actor=orchestrator`, phiên bản hiện tại, và lease của lượt chạy. Phía agent chỉ được ghi vào các bảng của chính nó. |
+| FR-REG-006/007 | Tập trạng thái; các bước chuyển chưa triển khai không được giả thành công | `preparing → coding` được mở hoạt động tại đây; `coding → verifying` vẫn đóng cho tới VTX-8. Các lần thử thất bại dùng `schedule_retry`/`fail`, không bao giờ dùng `advance` giả. |
+| FR-ERR-001 | Thử lại có giới hạn, thất bại kết thúc, bằng chứng | **Không thử lại trong cùng phiên**: một `task/execute` = một lần thử = một tiến trình host. Phân loại sẽ ánh xạ sang `schedule_retry` (actor policy) hoặc `fail`; mọi lần thử đều để lại một dòng `agent_sessions`. |
+| FR-SCH-002 | Lease fencing: worker cũ không thể ghi trạng thái hay tác dụng phụ | Nhận `(run_id, lease_epoch)` khi bắt đầu lần thử; trước khi áp dụng kết quả (commit SHA, advance) nó kiểm tra lại quyền sở hữu lease. Khi gặp `ErrWorktreeLeaseLost`/`ErrStaleEpoch`, lần thử bị loại bỏ và host bị kill với lý do `lease_lost`. |
+| FR-SCH-003/004 | Worktree riêng cho mỗi lượt chạy, cách ly, phục hồi sau sự cố | Kiểm tra `workspace_path` qua `gitops.CanonicalPath` dưới `Layout.WorktreeRoot`; từ chối mọi đường dẫn thoát ra ngoài (`-32004`, không thể thử lại). Host chết không bao giờ xoá worktree; việc đối soát vẫn thuộc VTX-4. |
+| NFR-AUD-001 | Kiểm toán có liên kết; không có token hay bí mật | Session liên kết run → attempt → agent/version/`test_double`/kết quả; sự kiện khoá theo `(session_id, seq)`. Biến môi trường chỉ mang **tên** bí mật; giá trị không bao giờ được serialize; stderr được ghi log kèm che thông tin. |
+| NFR-REL-001 | Không mất trạng thái; phát lại an toàn | Cái chết của host có thể phát hiện được (stdout EOF / mất heartbeat) → session `crashed`, lượt chạy chuyển `retry_wait`/`failed` qua policy — không bao giờ âm thầm `completed`. Việc thêm sự kiện là idempotent theo `(session_id, seq)`. |
+| NFR-SEC-001 / NFR-OPS-001 | Đặc quyền tối thiểu, fail-closed, quan sát được | Tiến trình con chỉ kế thừa env nằm trong allowlist; supervisor chạy host dưới user của worker; lỗi spawn thì fail closed. Các trường slog gồm `run_id`, `session_id`, `agent_type`, `attempt`, `pid`, `pgid`, số lần mất heartbeat, các bước leo thang; `agent_sessions.status` cấp dữ liệu cho dashboard. |
 
-## Design
+## Thiết kế
 
-### Data model (future migration `00007_agent_runtime.sql`)
+### Mô hình dữ liệu (migration tương lai `00007_agent_runtime.sql`)
 
-**`agent_sessions`** — one durable row per spawned host process; `UNIQUE (run_id, attempt)` is the idempotency key for spawn retries.
+**`agent_sessions`** — một dòng bền vững cho mỗi tiến trình host được khởi tạo; `UNIQUE (run_id, attempt)` là khoá idempotency cho các lần thử spawn lại.
 
-| Column group | Columns | Notes |
+| Nhóm cột | Các cột | Ghi chú |
 |---|---|---|
-| Identity | `session_id` (PK), `run_id` (FK), `attempt` | `attempt` aligns with `task_runs.attempt` |
-| Agent | `agent_type` (`pi`/`omp`), `agent_version`, `protocol_version` | Negotiated version, e.g. `1.1` |
-| Honesty | `is_test_double` | Evidence consumers reject `true` for real-agent acceptance |
-| Lifecycle | `status`, `worktree_path`, `pid`, `exit_reason`, `error_code`, `error_message` | Status: `starting`, `ready`, `running`, `succeeded`, `failed`, `cancelled`, `crashed`, `killed`, `agent_unavailable` |
-| Timing | `started_at`, `finished_at`, `created_at`, `updated_at` | |
+| Danh tính | `session_id` (PK), `run_id` (FK), `attempt` | `attempt` khớp với `task_runs.attempt` |
+| Agent | `agent_type` (`pi`/`omp`), `agent_version`, `protocol_version` | Phiên bản đã thương lượng, ví dụ `1.1` |
+| Minh bạch | `is_test_double` | Bên tiêu thụ bằng chứng từ chối `true` khi nghiệm thu agent thật |
+| Vòng đời | `status`, `worktree_path`, `pid`, `exit_reason`, `error_code`, `error_message` | Trạng thái: `starting`, `ready`, `running`, `succeeded`, `failed`, `cancelled`, `crashed`, `killed`, `agent_unavailable` |
+| Thời gian | `started_at`, `finished_at`, `created_at`, `updated_at` | |
 
-**`agent_events`** is the append-only `task/event` stream: `event_id` (identity PK), `session_id`, `run_id`, `seq`, `event_type`, `payload` (≤64 KiB), `data` (JSONB structured form), `event_ts`. Event types: `stdout`, `stderr`, `progress`, `status_change`, `tool_call`, `file_diff`, `error`, `log`. `UNIQUE (session_id, seq)` makes appends replay-safe.
+**`agent_events`** là luồng `task/event` chỉ ghi thêm: `event_id` (PK danh tính), `session_id`, `run_id`, `seq`, `event_type`, `payload` (≤64 KiB), `data` (dạng cấu trúc JSONB), `event_ts`. Các loại sự kiện: `stdout`, `stderr`, `progress`, `status_change`, `tool_call`, `file_diff`, `error`, `log`. `UNIQUE (session_id, seq)` làm cho việc ghi thêm an toàn khi phát lại.
 
-Queries (`db/queries/agent.sql`): `InsertAgentSession`, `UpdateAgentSessionStatus`, `GetAgentSession`, `AppendAgentEvent` (`ON CONFLICT (session_id, seq) DO NOTHING`), `ListAgentEvents`, `ListActiveAgentSessions`. The optional `agent_session.finished.v1` outbox event is recommended for dashboard drill-down but not required for correctness.
+Truy vấn (`db/queries/agent.sql`): `InsertAgentSession`, `UpdateAgentSessionStatus`, `GetAgentSession`, `AppendAgentEvent` (`ON CONFLICT (session_id, seq) DO NOTHING`), `ListAgentEvents`, `ListActiveAgentSessions`. Sự kiện outbox tuỳ chọn `agent_session.finished.v1` được khuyến nghị để dashboard đào sâu chi tiết nhưng không bắt buộc cho tính đúng đắn.
 
-### Go packages
+### Các package Go
 
-`supervisor.go` stays the transport owner; `client.go` adds a typed API, `lifecycle.go` owns the heartbeat watchdog and ordered shutdown, `errors.go` classifies outcomes.
+`supervisor.go` vẫn là nơi sở hữu phần truyền tải; `client.go` bổ sung API có kiểu, `lifecycle.go` sở hữu watchdog heartbeat và việc tắt theo thứ tự, `errors.go` phân loại kết quả.
 
-| Surface | Contents |
+| Bề mặt | Nội dung |
 |---|---|
-| `Client` | `Initialize`, `ExecuteTask`, `CancelTask` (notification), `Events()` channel, `Shutdown` |
-| `HostConfig` | `Command`, `Args`, filtered `Env`, `HeartbeatMiss` (3), `HeartbeatKill` (5), `InitTimeout` (10 s) |
-| Sentinels | `ErrVersionMismatch` (-32001), `ErrHostBusy` (-32002), `ErrAgentUnavailable` (-32003), `ErrWorkspaceInvalid` (-32004), `ErrHostDied` |
+| `Client` | `Initialize`, `ExecuteTask`, `CancelTask` (notification), kênh `Events()`, `Shutdown` |
+| `HostConfig` | `Command`, `Args`, `Env` đã lọc, `HeartbeatMiss` (3), `HeartbeatKill` (5), `InitTimeout` (10 giây) |
+| Sentinel | `ErrVersionMismatch` (-32001), `ErrHostBusy` (-32002), `ErrAgentUnavailable` (-32003), `ErrWorkspaceInvalid` (-32004), `ErrHostDied` |
 
-`Supervisor` gains negotiated-version storage, a `heartbeats` channel, a monotonic `lastHeartbeat` tracked by a watchdog goroutine (cancel at 3 misses, kill at 5), and a `Close` implementing the v1.1 ordered drain while retaining the old escalation ladder as fallback.
+`Supervisor` được bổ sung chỗ lưu phiên bản đã thương lượng, một kênh `heartbeats`, một `lastHeartbeat` đơn điệu tăng do goroutine watchdog theo dõi (huỷ khi mất 3 nhịp, kill khi mất 5), và một `Close` thực hiện cơ chế xả theo thứ tự của v1.1 trong khi vẫn giữ thang leo thang cũ làm dự phòng.
 
 ### `AgentRunService`
 
-The application layer follows the `worktree_ports.go` discipline: one production implementation per port, fakes in tests, and the store owns transactions.
+Tầng ứng dụng theo kỷ luật của `worktree_ports.go`: mỗi cổng chỉ có một triển khai production, dùng fake trong kiểm thử, và store sở hữu transaction.
 
-| Port | Methods / purpose |
+| Cổng | Phương thức / mục đích |
 |---|---|
-| `AgentHostFactory` | `Spawn(ctx, HostConfig) (AgentHost, error)`; `AgentHost` is the typed client |
-| `AgentSessionStore` | `BeginSession` (unique `run_id+attempt`), `FinishSession`, `AppendEvents` (batched, idempotent), `ActiveSessions` |
-| Reused | `WorktreeGit` (`HeadSHA`), `gitops.CanonicalPath`, `WorktreeStore`, `RegistryService`, `Clock` |
+| `AgentHostFactory` | `Spawn(ctx, HostConfig) (AgentHost, error)`; `AgentHost` là client có kiểu |
+| `AgentSessionStore` | `BeginSession` (duy nhất theo `run_id+attempt`), `FinishSession`, `AppendEvents` (theo lô, idempotent), `ActiveSessions` |
+| Dùng lại | `WorktreeGit` (`HeadSHA`), `gitops.CanonicalPath`, `WorktreeStore`, `RegistryService`, `Clock` |
 
-`RunCodingAttempt(ctx, CodingCommand)` is the entry point while `run.state == 'coding'`; it owns exactly one attempt end to end. `CodingCommand` carries `RunID`, `TaskID`, `Attempt`, `LeaseOwner`, `LeaseEpoch`, `Prompt` and `TestBaseline` (opaque from VTX-6), `TimeoutMs`, and `AgentType` (`pi` default; `omp` only when policy/task requests). `CodingOutcome` returns `SessionID`, `Status` (`succeeded`/`failed`/`cancelled`/`infra_error`), `CommitSHA`, `Retryable`, and `ErrorCode`.
+`RunCodingAttempt(ctx, CodingCommand)` là điểm vào khi `run.state == 'coding'`; nó sở hữu trọn vẹn đúng một lần thử từ đầu đến cuối. `CodingCommand` mang `RunID`, `TaskID`, `Attempt`, `LeaseOwner`, `LeaseEpoch`, `Prompt` và `TestBaseline` (không diễn giải, đến từ VTX-6), `TimeoutMs`, và `AgentType` (`pi` mặc định; `omp` chỉ khi chính sách/tác vụ yêu cầu). `CodingOutcome` trả về `SessionID`, `Status` (`succeeded`/`failed`/`cancelled`/`infra_error`), `CommitSHA`, `Retryable`, và `ErrorCode`.
 
-**Attempt steps** (each step's writes are durable before the next starts):
+**Các bước của một lần thử** (phần ghi của mỗi bước đều bền vững trước khi bước kế tiếp bắt đầu):
 
-1. Resolve the allocated worktree row → `CanonicalPath` check → `BeginSession(status='starting')`.
-2. `Spawn` the host (`Setpgid`, env filtered to allowlist) → `initialize` with `protocol_version:"1.1"`, `run_id`, `agent_type`; persist negotiated version, `agent_version`, `is_test_double`; status `ready`.
-3. `task/execute` with workspace, prompt, baseline, timeout, attempt; status `running`. Forward `Events()` into a batching writer → `AppendEvents`; drain stderr to slog.
-4. Terminal result: if `succeeded`, call `git.HeadSHA(worktree)` and set `CommitSHA`; then `FinishSession(status)`.
-5. Apply the outcome through `RegistryService.TransitionRun` **inside the lease**: success → `advance` coding→verifying with `commit_sha` set; failure → `schedule_retry`/`fail`; `cancelled` → the run's operator-driven transition is authoritative, and a cancelled attempt never advances.
-6. `Shutdown(ctx)` — always reaped, including panic paths via `defer`. If the host dies, the session is `killed`; the run decision is left to the reconciler/policy, never a phantom advance.
+1. Tra dòng worktree đã cấp phát → kiểm tra `CanonicalPath` → `BeginSession(status='starting')`.
+2. `Spawn` host (`Setpgid`, env đã lọc theo allowlist) → `initialize` với `protocol_version:"1.1"`, `run_id`, `agent_type`; lưu phiên bản đã thương lượng, `agent_version`, `is_test_double`; trạng thái `ready`.
+3. `task/execute` với workspace, prompt, baseline, timeout, attempt; trạng thái `running`. Chuyển tiếp `Events()` vào bộ ghi theo lô → `AppendEvents`; xả stderr vào slog.
+4. Kết quả cuối: nếu `succeeded`, gọi `git.HeadSHA(worktree)` và gán `CommitSHA`; sau đó `FinishSession(status)`.
+5. Áp dụng kết quả qua `RegistryService.TransitionRun` **bên trong lease**: thành công → `advance` coding→verifying với `commit_sha` đã đặt; thất bại → `schedule_retry`/`fail`; `cancelled` → bước chuyển do người vận hành khởi tạo cho lượt chạy là nguồn sự thật, và một lần thử bị huỷ không bao giờ advance.
+6. `Shutdown(ctx)` — luôn được thu hồi, kể cả trên nhánh panic nhờ `defer`. Nếu host chết, session là `killed`; quyết định cho lượt chạy do reconciler/policy đưa ra, không bao giờ là một lệnh advance ma.
 
-`AgentEventWriter` uses a bounded channel, flushes every 100 events or 500 ms, and on overflow drops with a `log` event marker. It never blocks the host — the supervisor must always keep reading.
+`AgentEventWriter` dùng kênh có giới hạn, xả mỗi 100 sự kiện hoặc 500 ms, và khi tràn thì bỏ bớt kèm dấu `log`. Nó không bao giờ chặn host — supervisor phải luôn tiếp tục đọc.
 
-### TypeScript side (`apps/agent-runtime`)
+### Phía TypeScript (`apps/agent-runtime`)
 
-- `adapters/pi.ts`: real `PiCliAdapter` spawns the CLI in `workspace_path` with env picked from the allowlist and `detached:false`, so children stay in the host's process group and group kill reaches them. Pipes stdout/stderr into `onEvent`; exit 0 → `succeeded`, otherwise `failed`; signal → SIGTERM → 3 s → SIGKILL. `isSimulation=false`.
-- `adapters/omp.ts`: same shape with OMP flags; used only when `agent_type=omp`.
-- Existing doubles remain for tests, renamed so double status is unmistakable (`test_double: true`).
-- `host.ts`: emits `host/heartbeat` while a task is active, implements the `exit` notification, honors the negotiated version (v1.0 supervisor → no heartbeat), populates `adapters[].test_double` and `result.test_double`, and routes `console.*` into `task/event{event_type:"log"}`.
+- `adapters/pi.ts`: `PiCliAdapter` thật spawn CLI trong `workspace_path` với env chọn từ allowlist và `detached:false`, để các tiến trình con ở lại trong process group của host và bị kill theo group. Nối stdout/stderr vào `onEvent`; exit 0 → `succeeded`, ngược lại `failed`; nhận tín hiệu → SIGTERM → 3 giây → SIGKILL. `isSimulation=false`.
+- `adapters/omp.ts`: cùng hình dạng với các cờ của OMP; chỉ dùng khi `agent_type=omp`.
+- Các double hiện có vẫn được giữ cho kiểm thử, đổi tên để trạng thái double không thể nhầm lẫn (`test_double: true`).
+- `host.ts`: phát `host/heartbeat` khi một task đang hoạt động, triển khai notification `exit`, tôn trọng phiên bản đã thương lượng (supervisor v1.0 → không heartbeat), điền `adapters[].test_double` và `result.test_double`, và định tuyến `console.*` vào `task/event{event_type:"log"}`.
 
-## Flows
+## Luồng xử lý
 
 ```mermaid
 sequenceDiagram
@@ -110,89 +110,89 @@ sequenceDiagram
     S->>G: initialize(protocol 1.1)
     G->>H: JSON-RPC initialize
     H-->>G: InitializeResult(version, test_double)
-    S->>DB: persist negotiated version, ready
+    S->>DB: lưu phiên bản đã thương lượng, ready
     S->>G: task/execute
-    H->>A: spawn CLI in worktree
+    H->>A: spawn CLI trong worktree
     A-->>H: stdout / stderr
     H-->>G: task/event(seq)
     G-->>S: Events()
-    S->>DB: AppendEvents (100 events / 500 ms batches)
+    S->>DB: AppendEvents (lô 100 sự kiện / 500 ms)
     A-->>H: exit
-    H-->>G: terminal result
-    S->>G: git HeadSHA (never agent self-report)
+    H-->>G: kết quả cuối
+    S->>G: git HeadSHA (không tin agent tự khai)
     S->>DB: FinishSession + TransitionRun(advance, commit_sha)
-    S->>G: Shutdown -> exit -> escalate
+    S->>G: Shutdown -> exit -> leo thang
 ```
 
-### State machine interactions
+### Tương tác với máy trạng thái
 
-| Interaction | Action / actor | Effect |
+| Tương tác | Hành động / actor | Tác dụng |
 |---|---|---|
-| Admission complete, worktree allocated | `advance` preparing→coding, `orchestrator` | Becomes operational here; preconditions are `worktrees.status='allocated'` and a session `starting` row. |
-| `succeeded` + `HeadSHA` captured | `advance` coding→verifying, `orchestrator`, CAS on version + lease epoch; `task_runs.commit_sha` set | Hand-off to VTX-8; the hop stays `operational:false` until VTX-8 lands. |
-| Retryable `failed` / `ErrHostDied` / timeout | `schedule_retry`, `policy` | `resume_state=coding`, `retry_due_at` per VTX-11; the next attempt spawns a new host and session (`attempt+1`). |
-| Non-retryable failure (`-32001`, `-32003`, `-32004`) or budget exhausted | `fail`, `policy` | Terminal `failed`; the session row keeps the error code. |
-| Operator `block`/`cancel` | `block`/`cancel` (authorized actors) | Supervisor sends `task/cancel` with `operator_block`/`operator_cancel`, then drains the host. |
-| Worker death mid-attempt | reconciler path | Lease expiry marks the session `crashed` (stale `running` + dead pid) and drives `schedule_retry`; the worktree is untouched. |
+| Admission hoàn tất, worktree đã cấp phát | `advance` preparing→coding, `orchestrator` | Trở nên hoạt động tại đây; điều kiện tiên quyết là `worktrees.status='allocated'` và một dòng session `starting`. |
+| `succeeded` + đã thu `HeadSHA` | `advance` coding→verifying, `orchestrator`, CAS trên phiên bản + lease epoch; `task_runs.commit_sha` được đặt | Bàn giao cho VTX-8; bước chuyển vẫn `operational:false` cho tới khi VTX-8 được triển khai. |
+| `failed` có thể thử lại / `ErrHostDied` / timeout | `schedule_retry`, `policy` | `resume_state=coding`, `retry_due_at` theo VTX-11; lần thử tiếp theo spawn host và session mới (`attempt+1`). |
+| Thất bại không thể thử lại (`-32001`, `-32003`, `-32004`) hoặc cạn ngân sách | `fail`, `policy` | Kết thúc `failed`; dòng session giữ lại mã lỗi. |
+| Người vận hành `block`/`cancel` | `block`/`cancel` (actor được phân quyền) | Supervisor gửi `task/cancel` với `operator_block`/`operator_cancel`, rồi xả host. |
+| Worker chết giữa lần thử | nhánh reconciler | Lease hết hạn đánh dấu session `crashed` (`running` cũ + pid đã chết) và kích hoạt `schedule_retry`; worktree không bị đụng tới. |
 
-## Operational notes / Failure handling
+## Ghi chú vận hành / Xử lý sự cố
 
-The escalation ladder is fixed: `task/cancel` → `shutdown`/`exit` → group SIGTERM (3 s) → group SIGKILL → `cmd.Wait()` (`WaitDelay` 10 s). Heartbeat defaults are `heartbeat_ms=5000`, cancel at 3 misses, kill at 5.
+Thang leo thang là cố định: `task/cancel` → `shutdown`/`exit` → SIGTERM tới group (3 giây) → SIGKILL tới group → `cmd.Wait()` (`WaitDelay` 10 giây). Mặc định heartbeat là `heartbeat_ms=5000`, huỷ khi mất 3 nhịp, kill khi mất 5 nhịp.
 
-| Outcome | Detection | Session status | Run action | Retryable |
+| Kết quả | Cách phát hiện | Trạng thái session | Hành động cho lượt chạy | Có thể thử lại |
 |---|---|---|---|---|
-| `succeeded` | terminal result | `succeeded` | `advance` → verifying (+`commit_sha`) | n/a |
-| `failed` | terminal result | `failed` | `schedule_retry` (budget VTX-11) | yes, resume `coding` |
-| `cancelled` | terminal result after `task/cancel` | `cancelled` | Follow the transition already requested | per operator |
-| Execute timeout | host timer → abort | `cancelled` (reason `timeout`) | `schedule_retry` | yes, bounded |
-| stdout EOF / pid dead | read loop ends | `crashed` | `schedule_retry` | yes |
-| 3 heartbeat misses | watchdog | `running` → `task/cancel(heartbeat_timeout)` | Wait for terminal, else escalate | — |
-| 5 heartbeat misses | watchdog | `killed` (SIGKILL group) | `schedule_retry` | yes |
-| `-32001` version | `initialize` error | `failed` / `agent_unavailable` | `fail` | no — config fix |
-| `-32003` CLI missing | preflight probe | `agent_unavailable` | `fail` (or block pending ops fix) | no |
-| `-32004` bad worktree | pre-spawn validation | `failed` | `fail` | no — supervisor bug |
-| Lease lost at apply | `TransitionRun` reject | `killed` (`lease_lost`) | None — new owner decides | n/a |
-| Spawn failure | `Spawn` error | `failed` | `schedule_retry` (infra) | yes |
+| `succeeded` | kết quả cuối | `succeeded` | `advance` → verifying (+`commit_sha`) | không áp dụng |
+| `failed` | kết quả cuối | `failed` | `schedule_retry` (ngân sách VTX-11) | có, khôi phục về `coding` |
+| `cancelled` | kết quả cuối sau `task/cancel` | `cancelled` | Theo đúng bước chuyển đã được yêu cầu | tuỳ người vận hành |
+| Timeout thực thi | host hết giờ → abort | `cancelled` (lý do `timeout`) | `schedule_retry` | có, có giới hạn |
+| stdout EOF / pid đã chết | vòng lặp đọc kết thúc | `crashed` | `schedule_retry` | có |
+| Mất 3 nhịp heartbeat | watchdog | `running` → `task/cancel(heartbeat_timeout)` | Chờ kết quả cuối, nếu không thì leo thang | — |
+| Mất 5 nhịp heartbeat | watchdog | `killed` (SIGKILL cả group) | `schedule_retry` | có |
+| `-32001` phiên bản | lỗi `initialize` | `failed` / `agent_unavailable` | `fail` | không — sửa cấu hình |
+| `-32003` thiếu CLI | dò preflight | `agent_unavailable` | `fail` (hoặc block chờ ops sửa) | không |
+| `-32004` worktree sai | kiểm tra trước khi spawn | `failed` | `fail` | không — lỗi supervisor |
+| Mất lease khi áp dụng | `TransitionRun` từ chối | `killed` (`lease_lost`) | Không — chủ sở hữu mới quyết định | không áp dụng |
+| Lỗi spawn | lỗi `Spawn` | `failed` | `schedule_retry` (infra) | có |
 
-The host never retries `task/execute` internally. Retrying always means a fresh session and attempt row, preserving evidence for every attempt — including crashed or killed ones.
+Host không bao giờ tự thử lại `task/execute` bên trong. Thử lại luôn có nghĩa là một session và một dòng attempt mới, giữ lại bằng chứng cho mọi lần thử — kể cả những lần bị crash hay bị kill.
 
-## Test matrix
+## Ma trận kiểm thử
 
-| ID | Test | Evidence for |
+| ID | Kiểm thử | Bằng chứng cho |
 |---|---|---|
-| AGT-01 / AGT-02 | Golden NDJSON transcript (init→execute→events→terminal→shutdown/exit) parses identically in Go and TS; corrupt lines are skipped and later messages processed | contract v1.1, resync |
-| AGT-03 / AGT-04 | Major version mismatch → `-32001` → pgid killed, session `failed`; v1.1 supervisor ↔ v1.0 host proceeds without heartbeat | negotiation, backward compatibility |
-| AGT-05 / AGT-06 | `task/cancel` mid-execute → terminal `cancelled`; group dead, zero zombies; CLI grandchildren reaped | cancellation, cleanup |
-| AGT-07 | Heartbeat stall → cancel at 3 misses, kill at 5; session `killed` | watchdog |
-| AGT-08 | `test_double` propagates to the session; evidence query distinguishes fake from real | FR-AGT-003 |
-| AGT-09 | Second `task/execute` same `task_id` → `-32600`; concurrent different task → `-32002` | single-task discipline |
-| AGT-10 | Host killed mid-execute → session `crashed`, run → `retry_wait` via policy; replay-safe | NFR-REL-001 |
-| AGT-11 | Stale lease epoch at apply → no state write, host killed `lease_lost` | FR-SCH-002 |
-| AGT-12 / AGT-13 | Workspace traversal/symlink → `-32004`; env allowlist enforced; no secret string in events | NFR-SEC-001 |
-| AGT-14 | Real Pi CLI smoke (flagged): executes, commits, `HeadSHA` persisted, `test_double=false` | real-agent integration |
-| AGT-15 | `(session_id, seq)` conflict deduped; restart-safe append | idempotent evidence |
-| AGT-16 | `preparing→coding` operational; `coding→verifying` still `ErrStageNotOperational` | FR-REG-007 |
-| AGT-17 | Event flood keeps the host unblocked; writer drops logged, cap enforced | backpressure |
+| AGT-01 / AGT-02 | Bản ghi NDJSON vàng (init→execute→events→terminal→shutdown/exit) được phân tích giống hệt nhau trong Go và TS; các dòng hỏng bị bỏ qua và các thông điệp sau vẫn được xử lý | hợp đồng v1.1, resync |
+| AGT-03 / AGT-04 | Lệch phiên bản major → `-32001` → kill pgid, session `failed`; supervisor v1.1 ↔ host v1.0 vẫn chạy tiếp mà không có heartbeat | thương lượng, tương thích ngược |
+| AGT-05 / AGT-06 | `task/cancel` giữa lúc execute → kết quả cuối `cancelled`; group đã chết, không còn zombie; các tiến trình cháu của CLI được thu hồi | huỷ, dọn dẹp |
+| AGT-07 | Heartbeat đình trệ → huỷ khi mất 3 nhịp, kill khi mất 5; session `killed` | watchdog |
+| AGT-08 | `test_double` được lan truyền tới session; truy vấn bằng chứng phân biệt được giả và thật | FR-AGT-003 |
+| AGT-09 | `task/execute` thứ hai cùng `task_id` → `-32600`; task khác chạy đồng thời → `-32002` | kỷ luật một task tại một thời điểm |
+| AGT-10 | Host bị kill giữa lúc execute → session `crashed`, lượt chạy → `retry_wait` qua policy; an toàn khi phát lại | NFR-REL-001 |
+| AGT-11 | Lease epoch cũ khi áp dụng → không ghi trạng thái, host bị kill `lease_lost` | FR-SCH-002 |
+| AGT-12 / AGT-13 | Đường dẫn thoát worktree/symlink → `-32004`; allowlist env được thực thi; không có chuỗi bí mật trong sự kiện | NFR-SEC-001 |
+| AGT-14 | Smoke test CLI Pi thật (có cờ): thực thi, commit, `HeadSHA` được lưu, `test_double=false` | tích hợp agent thật |
+| AGT-15 | Xung đột `(session_id, seq)` được khử trùng lặp; ghi thêm an toàn khi khởi động lại | bằng chứng idempotent |
+| AGT-16 | `preparing→coding` hoạt động; `coding→verifying` vẫn trả `ErrStageNotOperational` | FR-REG-007 |
+| AGT-17 | Bão sự kiện không chặn host; việc bỏ bớt được ghi log, giới hạn được thực thi | backpressure |
 
-## Open items
+## Hạng mục mở
 
-| ID | Decision | Status |
+| ID | Quyết định | Trạng thái |
 |---|---|---|
-| D7-1 / D7-2 | Keep NDJSON-over-stdio; one host process per attempt, no multiplexing or pooling | **DECIDED** — resync property plus trivial `seq`, cancellation, and pgid cleanup; respawn cost is irrelevant at ≤3 runs. |
-| D7-3 / D7-4 | Supervisor captures the SHA; no Pi→OMP fallback inside a run (`agent_type` fixed per attempt) | **DECIDED** — self-reported SHAs are unverifiable; mixed agents blur evidence and fallback belongs to VTX-11. |
-| D7-5 / D7-6 | Heartbeat defaults (5000 ms, 3/5 misses); ordered `shutdown`→`exit`→SIGTERM→SIGKILL drain | **DECIDED** — configurable via `HostConfig`; old direct-kill path remains fallback. |
-| D7-7 / D7-10 | `env_allowlist` names-only; emit `agent_session.finished.v1` | **DECIDED** — prevents secret leakage; the dashboard already consumes outbox events. |
-| D7-8 | Pi CLI headless flags and exact binary name | **STAKEHOLDER** — depends on Pi packaging (SRS OD-07); verify on a real install. Owner: platform admin. |
-| D7-9 | Node.js version pin for `apps/agent-runtime` | **STAKEHOLDER** — ops decision; affects `host.node_version` in initialize. Owner: platform admin. |
-| D7-11 | `agent_events` retention/volume cap beyond 64 KiB/event | **STAKEHOLDER** — ties to OD-06; recommend time-based retention, size TBD. |
-| D7-12 | Prompt/scope format consumed from VTX-6 | **STAKEHOLDER** — owned jointly with lane A; passed opaquely as `prompt` + `test_baseline`. |
+| D7-1 / D7-2 | Giữ NDJSON qua stdio; một tiến trình host cho mỗi lần thử, không multiplexing hay pooling | **DECIDED** — nhờ đặc tính resync cùng `seq` đơn giản, huỷ và dọn pgid gọn gàng; chi phí spawn lại không đáng kể ở mức ≤3 lượt chạy. |
+| D7-3 / D7-4 | Supervisor thu SHA; không dự phòng Pi→OMP bên trong một lượt chạy (`agent_type` cố định cho từng lần thử) | **DECIDED** — SHA do agent tự khai không thể kiểm chứng; trộn agent làm mờ bằng chứng và việc dự phòng thuộc VTX-11. |
+| D7-5 / D7-6 | Mặc định heartbeat (5000 ms, mất 3/5 nhịp); xả theo thứ tự `shutdown`→`exit`→SIGTERM→SIGKILL | **DECIDED** — cấu hình được qua `HostConfig`; đường kill trực tiếp cũ vẫn là dự phòng. |
+| D7-7 / D7-10 | `env_allowlist` chỉ mang tên; phát `agent_session.finished.v1` | **DECIDED** — ngăn rò rỉ bí mật; dashboard đã tiêu thụ sự kiện outbox. |
+| D7-8 | Cờ chạy headless và tên binary chính xác của CLI Pi | **STAKEHOLDER** — phụ thuộc cách đóng gói Pi (SRS OD-07); cần xác minh trên bản cài thật. Chủ sở hữu: platform admin. |
+| D7-9 | Ghim phiên bản Node.js cho `apps/agent-runtime` | **STAKEHOLDER** — quyết định của ops; ảnh hưởng `host.node_version` trong initialize. Chủ sở hữu: platform admin. |
+| D7-11 | Giới hạn lưu trữ/khối lượng của `agent_events` ngoài mức 64 KiB mỗi sự kiện | **STAKEHOLDER** — gắn với OD-06; khuyến nghị lưu theo thời gian, kích thước chưa chốt. |
+| D7-12 | Định dạng prompt/phạm vi được tiêu thụ từ VTX-6 | **STAKEHOLDER** — sở hữu chung với lane A; được truyền nguyên dạng dưới dạng `prompt` + `test_baseline`. |
 
-## Related
+## Liên quan
 
 - [Home](Home)
 - [Architecture](Architecture)
-- [Scheduler](Scheduler)
-- [Requirement Baseline](Requirement-Baseline)
-- [Execution Adapters](Execution-Adapters)
-- [Independent QA](Independent-QA)
-- [Orchestrator Extension](Orchestrator-Extension)
+- [Lập lịch (Scheduler)](Scheduler)
+- [Đường cơ sở yêu cầu](Requirement-Baseline)
+- [Bộ chuyển đổi thực thi](Execution-Adapters)
+- [QA độc lập](Independent-QA)
+- [Tiện ích mở rộng Orchestrator](Orchestrator-Extension)

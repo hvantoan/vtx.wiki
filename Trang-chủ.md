@@ -1,3 +1,5 @@
 # Trang chủ
 
-Trang wiki tiếng Việt đang được chuẩn bị. Xem [Home](Home) để bắt đầu.
+Đây là wiki tiếng Việt của **VTX — Đường ống phát triển tự động**.
+
+→ Xem [Trang chủ wiki (Home)](Home) để bắt đầu.

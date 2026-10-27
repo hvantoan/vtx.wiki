@@ -1,40 +1,40 @@
-# Bounded Retry & Error Orchestration (VTX-11)
+# Điều phối thử lại và lỗi có giới hạn (Retry Orchestration) — VTX-11
 
-> **Milestone:** VTX-11 · **Status:** Draft for implementation (design lane C) · **Source:** [docs/design/vtx-11-retry-orchestration.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-11-retry-orchestration.md)
+> **Mốc:** VTX-11 · **Trạng thái:** Bản nháp để triển khai (làn thiết kế C) · **Nguồn:** [docs/design/vtx-11-retry-orchestration.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-11-retry-orchestration.md)
 
-## Overview
+## Tổng quan
 
-FR-ERR-001 demands that failures retry inside a bounded policy, never loop forever, and terminate with evidence. The VTX-3 state machine already supplies the *mechanics* (`schedule_retry`, `retry_due`, `fail`, `cancel`, `block`, `resume`). VTX-11 adds the **policy layer** that decides *whether* and *when* those verbs fire: classification, budget, scheduling, crash recovery, and the operator parking brake.
+FR-ERR-001 yêu cầu các thất bại phải được thử lại trong một policy có giới hạn, không bao giờ lặp vô hạn và phải kết thúc kèm bằng chứng. Máy trạng thái của VTX-3 đã cung cấp *phần cơ học* (`schedule_retry`, `retry_due`, `fail`, `cancel`, `block`, `resume`). VTX-11 bổ sung **lớp policy** quyết định *có* thử lại hay không và *khi nào* các động từ đó được phát: phân loại, ngân sách, lập lịch, phục hồi sau crash và phanh tay cho người vận hành.
 
-Nothing in this milestone adds a verb or a state — it is orchestration *around* the existing machine, which keeps the state-contract table intact. All decisions are executed through `RegistryService` as the `policy` actor, so CAS, lease fencing, and audit still apply.
+Không có gì trong cột mốc này thêm một động từ hay một trạng thái — đây là việc điều phối *xung quanh* cỗ máy sẵn có, nhờ đó bảng contract trạng thái giữ nguyên. Mọi quyết định đều được thực thi qua `RegistryService` với actor `policy`, nên CAS, lease fencing và kiểm toán vẫn áp dụng.
 
-## Scope / Requirements
+## Phạm vi / Yêu cầu
 
-| Concern | Design response |
+| Mối quan tâm | Phản hồi thiết kế |
 |---|---|
-| Classification | Every observed failure maps to a `FailureClass` by a **pure function** of error + run context — never an LLM call |
-| Budget | Versioned `vtx-retry-policy/v1` caps attempts per run; exhaustion or non-retryable class yields `fail` → terminal `failed` with the full `task_run_events` chain as evidence |
-| Scheduling | `retry_due_at = now + backoff(attempt)` — exponential with jitter, replacing VTX-3's placeholder fixed delay |
-| Recovery | A sweeper reconciles nonterminal runs with expired leases (worker crash, E2E-03) into `retry_wait` or `blocked`, always with an audit row |
-| Blocked/resume | `blocked` is the human-attention state; only `operator` may `resume`, and it targets the stored `resume_state` |
+| Phân loại | Mọi thất bại quan sát được ánh xạ sang một `FailureClass` bằng **hàm thuần** của lỗi + ngữ cảnh lượt chạy — không bao giờ gọi LLM |
+| Ngân sách | `vtx-retry-policy/v1` có phiên bản giới hạn số lần thử cho mỗi lượt chạy; cạn ngân sách hoặc lớp không thể thử lại dẫn tới `fail` → `failed` kết thúc với toàn bộ chuỗi `task_run_events` làm bằng chứng |
+| Lập lịch | `retry_due_at = now + backoff(attempt)` — lũy thừa kèm jitter, thay cho độ trễ cố định tạm thời của VTX-3 |
+| Phục hồi | Một sweeper đối soát các lượt chạy chưa kết thúc có lease hết hạn (worker crash, E2E-03) về `retry_wait` hoặc `blocked`, luôn kèm một dòng kiểm toán |
+| Blocked/resume | `blocked` là trạng thái cần con người chú ý; chỉ `operator` được `resume`, và nó nhắm tới `resume_state` đã lưu |
 
-| SRS ID | Requirement | Design response |
+| SRS ID | Yêu cầu | Phản hồi thiết kế |
 |---|---|---|
-| FR-ERR-001 | Bounded retry, terminal failure + evidence | `RetryPolicy` caps attempts (default `max_attempts=3`); exhaustion/non-retryable ⇒ `fail` with `error_code` + metadata `retry_policy_version`, `failure_class`, `attempts_used` |
-| FR-REG-006 | `blocked`/`retry_wait` resumable; failed/cancelled/completed terminal | Resume paths unchanged; policy only *chooses* among existing verbs |
-| FR-EVT-002 | Bounded claim, backoff, dead letter, audited redrive | Adds a redrive endpoint; redrive clears `dead_lettered_at` and writes a `delivery_redrives` row |
-| FR-EVT-003 | ACK after consumer commit; crash ⇒ replay without dup effect | Unchanged; redelivery triggers retry logic, `inbox_consumptions` absorbs duplicates |
-| FR-SCH-002/004 | Stale worker fenced; crash recovery with clear ownership | Sweeper only schedules transitions; `domain.Evaluate` still enforces lease/epoch fencing |
-| FR-UI-003 | Operator mutations need authenticated principal + audit | Redrive/resume require `operator`; transition path audits actor/reason/correlation |
-| NFR-REL-001 | Safe replay | All retry decisions go through `TransitionRun` (one tx); sweeper is idempotent by predicate + CAS |
-| NFR-CON-001 | Concurrent writers ⇒ one commit | Sweeper and orchestrator race resolved by `stale_version` |
-| NFR-AUD-001 | Traceability, no secrets | `failure_class`, `retry_policy_version`, `attempt`, `backoff_ms`, `next_due_at` in event metadata; `error_message` sanitized |
-| NFR-OPS-001 | Observable retries/DLQ | `retry_wait` queryable by `retry_due_at`; DLQ depth via `OutboxLag`; `delivery_redrives` exposes redrive history |
-| UC-06 | Retry/cancel/crash-recovery journey | Every branch mapped to actor + verb + policy path |
+| FR-ERR-001 | Thử lại có giới hạn, thất bại kết thúc + bằng chứng | `RetryPolicy` giới hạn số lần thử (mặc định `max_attempts=3`); cạn ngân sách/không thể thử lại ⇒ `fail` kèm `error_code` + metadata `retry_policy_version`, `failure_class`, `attempts_used` |
+| FR-REG-006 | `blocked`/`retry_wait` có thể resume; failed/cancelled/completed là kết thúc | Các đường resume không đổi; policy chỉ *chọn* trong số các động từ sẵn có |
+| FR-EVT-002 | Claim có giới hạn, backoff, dead letter, redrive có kiểm toán | Thêm endpoint redrive; redrive xóa `dead_lettered_at` và ghi một dòng `delivery_redrives` |
+| FR-EVT-003 | ACK sau khi consumer commit; crash ⇒ replay không tạo hiệu ứng trùng | Không đổi; việc gửi lại kích hoạt logic thử lại, `inbox_consumptions` hấp thụ các bản trùng |
+| FR-SCH-002/004 | Worker cũ bị fencing; phục hồi sau crash với quyền sở hữu rõ ràng | Sweeper chỉ lập lịch chuyển trạng thái; `domain.Evaluate` vẫn thực thi lease/epoch fencing |
+| FR-UI-003 | Thao tác thay đổi của người vận hành cần principal đã xác thực + kiểm toán | Redrive/resume yêu cầu `operator`; đường chuyển trạng thái kiểm toán actor/reason/correlation |
+| NFR-REL-001 | Replay an toàn | Mọi quyết định thử lại đều đi qua `TransitionRun` (một transaction); sweeper idempotent nhờ vị từ + CAS |
+| NFR-CON-001 | Nhiều bên ghi đồng thời ⇒ một commit | Cuộc đua giữa sweeper và orchestrator được giải quyết bằng `stale_version` |
+| NFR-AUD-001 | Truy vết, không chứa bí mật | `failure_class`, `retry_policy_version`, `attempt`, `backoff_ms`, `next_due_at` nằm trong metadata sự kiện; `error_message` được làm sạch |
+| NFR-OPS-001 | Thử lại/DLQ quan sát được | `retry_wait` truy vấn được theo `retry_due_at`; độ sâu DLQ qua `OutboxLag`; `delivery_redrives` phơi bày lịch sử redrive |
+| UC-06 | Hành trình thử lại/hủy/phục hồi sau crash | Mọi nhánh được ánh xạ tới actor + động từ + đường policy |
 
-## Design
+## Thiết kế
 
-### Data model (migration `00013_ops.sql`)
+### Mô hình dữ liệu (migration `00013_ops.sql`)
 
 ```sql
 ALTER TABLE task_runs ADD COLUMN IF NOT EXISTS failure_class TEXT;
@@ -53,36 +53,36 @@ CREATE INDEX idx_task_runs_recovery ON task_runs (lease_expires_at)
     WHERE state NOT IN ('completed', 'failed', 'cancelled');
 ```
 
-The `failure_class` / `retry_policy_version` columns exist so ops queries ("all runs failed with `lease_lost`") are cheap; the same values also ride audit metadata. `task_run_events` is unchanged — convention keys are `failure_class`, `retry_policy_version`, `backoff_ms`, `attempts_used`, `attempts_max`, `resume_state`.
+Các cột `failure_class` / `retry_policy_version` tồn tại để các truy vấn vận hành ("mọi lượt chạy thất bại với `lease_lost`") trở nên rẻ; các giá trị này cũng đi kèm metadata kiểm toán. `task_run_events` không đổi — các khóa quy ước là `failure_class`, `retry_policy_version`, `backoff_ms`, `attempts_used`, `attempts_max`, `resume_state`.
 
-`delivery_redrives` is the delivery-side bookkeeping; the dashboard's `operator_audit_log` (same migration) is the operator-side audit of the same action. A redrive transaction writes **both** rows and emits `outbox.delivery_redriven.v1`.
+`delivery_redrives` là sổ ghi phía gửi; `operator_audit_log` của dashboard (cùng migration) là kiểm toán phía người vận hành cho cùng hành động. Một transaction redrive ghi **cả hai** dòng và phát `outbox.delivery_redriven.v1`.
 
-### Failure taxonomy
+### Phân loại thất bại
 
-| Class | Meaning | Disposition |
+| Lớp | Ý nghĩa | Cách xử lý |
 |---|---|---|
-| `agent_crashed` | process died / timeout | retry |
-| `lease_lost` | stale fence detected | retry |
-| `worktree_lost` | fs corruption | retry after realloc |
-| `infra_transient` | DB/network blip | retry |
-| `evidence_pending` | gate evidence not yet arrived | retry (shares the global budget) |
-| `verification_failed` | tests red | fail |
-| `qa_verdict_fail` | QA says bad | fail |
-| `gate_fail` | mandatory gate condition unmet | fail |
-| `non_retryable` | policy violation, poison payload | block |
-| `operator_blocked` | parked for a human, not a failure | block |
+| `agent_crashed` | tiến trình chết / timeout | retry |
+| `lease_lost` | phát hiện fence cũ | retry |
+| `worktree_lost` | hỏng filesystem | retry sau khi cấp phát lại |
+| `infra_transient` | sự cố tạm thời của DB/mạng | retry |
+| `evidence_pending` | bằng chứng cổng chưa tới | retry (dùng chung ngân sách toàn cục) |
+| `verification_failed` | test đỏ | fail |
+| `qa_verdict_fail` | QA đánh giá không đạt | fail |
+| `gate_fail` | điều kiện cổng bắt buộc không thỏa | fail |
+| `non_retryable` | vi phạm policy, payload độc | block |
+| `operator_blocked` | đỗ lại cho con người, không phải thất bại | block |
 
-### Policy and ports (`internal/retry`)
+### Policy và các cổng giao tiếp (`internal/retry`)
 
-`RetryPolicy` (loaded from config, snapshotted onto the run at the first `schedule_retry` for audit stability): `Version='v1'`, `MaxAttempts=3`, `BaseDelay=30s`, `MaxDelay=10m`, `BackoffFactor=2.0`, `JitterFrac=0.2`, plus a `ClassAction map[FailureClass]Disposition` where `Disposition ∈ {retry, fail, block}`.
+`RetryPolicy` (nạp từ config, được chụp snapshot vào lượt chạy tại lần `schedule_retry` đầu tiên để kiểm toán ổn định): `Version='v1'`, `MaxAttempts=3`, `BaseDelay=30s`, `MaxDelay=10m`, `BackoffFactor=2.0`, `JitterFrac=0.2`, cùng một `ClassAction map[FailureClass]Disposition` trong đó `Disposition ∈ {retry, fail, block}`.
 
-- `RetryService.Decide(run, cause, cls)` — pure decision returning `{action, retry_due_at, failure_class, policy_version, reason}`; the caller executes it through `RegistryService`.
-- `RetryService.DueForRetry(limit)` — `retry_wait` runs with `retry_due_at <= now`.
-- `RetryService.ExpiredLeaseRuns(limit)` — nonterminal runs with `lease_expires_at < now`.
-- `Classifier.Classify(err, run) FailureClass` — pure mapping.
-- `RetryStore`: `ListRetryWaitDue`, `ListExpiredLease`, `RedriveDelivery` (single tx: clear DLQ fields + insert `delivery_redrives`).
+- `RetryService.Decide(run, cause, cls)` — quyết định thuần trả về `{action, retry_due_at, failure_class, policy_version, reason}`; bên gọi thực thi nó qua `RegistryService`.
+- `RetryService.DueForRetry(limit)` — các lượt chạy `retry_wait` có `retry_due_at <= now`.
+- `RetryService.ExpiredLeaseRuns(limit)` — các lượt chạy chưa kết thúc có `lease_expires_at < now`.
+- `Classifier.Classify(err, run) FailureClass` — ánh xạ thuần.
+- `RetryStore`: `ListRetryWaitDue`, `ListExpiredLease`, `RedriveDelivery` (một transaction: xóa các trường DLQ + chèn `delivery_redrives`).
 
-The decision is translated into a `TransitionCommand` with actor `policy` and `expected_version` from the locked run.
+Quyết định được chuyển thành một `TransitionCommand` với actor `policy` và `expected_version` lấy từ lượt chạy đã khóa.
 
 ### Backoff
 
@@ -92,71 +92,71 @@ attempt:  incremented by the existing schedule_retry plan
 budget:   allow schedule_retry while run.attempt < MaxAttempts
 ```
 
-With `MaxAttempts=3`, a failure on attempt 3 is terminal. On `fail`, `error_code` is `retry_budget_exhausted` or the class name; the `task_run_events` chain **is** the evidence trail — no parallel log is added. Jitter is non-deterministic input to scheduling only: the delay is computed and persisted, then read back, so Temporal determinism is unaffected.
+Với `MaxAttempts=3`, thất bại ở lần thử thứ 3 là kết thúc. Khi `fail`, `error_code` là `retry_budget_exhausted` hoặc tên lớp; chuỗi `task_run_events` **chính là** vệt bằng chứng — không thêm log song song. Jitter chỉ là đầu vào không tất định cho việc lập lịch: độ trễ được tính và lưu, rồi đọc lại, nên tính tất định của Temporal không bị ảnh hưởng.
 
-### Transport
+### Truyền tải
 
-| Method | Path | Principal | Purpose |
+| Phương thức | Đường dẫn | Principal | Mục đích |
 |---|---|---|---|
-| POST | `/api/v1/operator/outbox/dlq/{outbox_id}/redrive` | `operator` | Audited DLQ redrive → `delivery_redrives` |
-| GET | `/internal/v1/runs?state=retry_wait,blocked` | `operator` | Triage list for the dashboard |
-| POST | `/internal/v1/runs/{id}/block` · `/resume` · `/cancel` | `operator` | Existing transition verbs — listed for completeness, no new endpoint |
+| POST | `/api/v1/operator/outbox/dlq/{outbox_id}/redrive` | `operator` | Redrive DLQ có kiểm toán → `delivery_redrives` |
+| GET | `/internal/v1/runs?state=retry_wait,blocked` | `operator` | Danh sách phân loại cho dashboard |
+| POST | `/internal/v1/runs/{id}/block` · `/resume` · `/cancel` | `operator` | Các động từ chuyển trạng thái sẵn có — liệt kê cho đầy đủ, không có endpoint mới |
 
-## Flows
+## Luồng xử lý
 
 ```mermaid
 stateDiagram-v2
     [*] --> Stage
     Stage --> retry_wait: schedule_retry (policy)<br/>resume_state=Stage, attempt+1
-    retry_wait --> Stage: retry_due (scheduler/policy) when due
-    Stage --> failed: fail (budget exhausted or functional)
+    retry_wait --> Stage: retry_due (scheduler/policy) khi đến hạn
+    Stage --> failed: fail (cạn ngân sách hoặc lỗi chức năng)
     Stage --> blocked: block (non_retryable / poison)
-    blocked --> Stage: resume (operator only)
-    Stage --> cancelled: cancel (operator, terminal)
+    blocked --> Stage: resume (chỉ operator)
+    Stage --> cancelled: cancel (operator, kết thúc)
     expired_lease --> retry_wait: sweeper (lease_lost)
-    expired_lease --> blocked: sweeper (per class)
+    expired_lease --> blocked: sweeper (theo lớp)
 ```
 
-| Trigger | Path | Actor | Notes |
+| Kích hoạt | Đường | Actor | Ghi chú |
 |---|---|---|---|
-| Stage fails, retryable, budget left | `X --schedule_retry--> retry_wait` | `policy` | `resume_state=X`, `attempt+1`, backoff |
-| `retry_due_at` reached | `retry_wait --retry_due--> X` | `scheduler`/`policy` | VTX-5 sweeper or in-process driver |
-| Budget exhausted | `X --fail--> failed` | `policy` | `error_code=retry_budget_exhausted` |
-| Functional fail | `X --fail--> failed` | `policy` | Verdict/decision rows already persisted |
-| Non-retryable / poison | `X --block--> blocked` | `policy` | Operator triage |
-| Worker crash (expired lease) | sweeper → `schedule_retry` (`lease_lost`) or `block` | `policy` | Stale worker cannot write (FR-SCH-002) |
-| Operator cancel | `X --cancel--> cancelled` | `operator` | Terminal; never revives |
+| Stage thất bại, có thể thử lại, còn ngân sách | `X --schedule_retry--> retry_wait` | `policy` | `resume_state=X`, `attempt+1`, backoff |
+| `retry_due_at` đã tới | `retry_wait --retry_due--> X` | `scheduler`/`policy` | sweeper của VTX-5 hoặc driver trong tiến trình |
+| Cạn ngân sách | `X --fail--> failed` | `policy` | `error_code=retry_budget_exhausted` |
+| Thất bại chức năng | `X --fail--> failed` | `policy` | Các dòng phán quyết/quyết định đã được lưu |
+| Không thể thử lại / độc | `X --block--> blocked` | `policy` | Người vận hành phân loại |
+| Worker crash (lease hết hạn) | sweeper → `schedule_retry` (`lease_lost`) hoặc `block` | `policy` | Worker cũ không thể ghi (FR-SCH-002) |
+| Người vận hành hủy | `X --cancel--> cancelled` | `operator` | Kết thúc; không bao giờ hồi sinh |
 
-`resume_state` integrity (parked state required and validated) stays with `domain.Evaluate`. A `retry_wait` run re-enters its parked stage, so e.g. a `qa` re-entry needs a fresh verdict for the current attempt (VTX-9 keying).
+Tính toàn vẹn của `resume_state` (bắt buộc và được kiểm tra trạng thái đỗ) vẫn thuộc về `domain.Evaluate`. Một lượt chạy `retry_wait` quay lại stage đã đỗ, nên ví dụ một lần vào lại `qa` cần phán quyết mới cho lần thử hiện tại (khóa của VTX-9).
 
-## Operational notes / Failure handling
+## Ghi chú vận hành / Xử lý lỗi
 
-- **Idempotent sweeper.** Both sweeps select by predicate and act via `TransitionRun` with `expected_version`. Two replicas racing ⇒ one wins CAS, the other gets `stale_version` and skips.
-- **Crash mid-decision.** `Decide` is pure and executed in the single transition tx; a crash before the tx leaves the run unchanged and the next sweep retries. No "half-parked" state exists.
-- **DLQ semantics.** The dispatcher dead-letters after `MaxAttempts`. Redrive clears `dead_lettered_at`/`dead_letter_reason` and inserts `delivery_redrives` in one tx; redrive does **not** delete DLQ history — `attempt` and prior `dead_letter_*` stay visible via redrive rows. A second redrive is a no-op.
-- **No silent loss.** Every outcome is either an audited transition or a logged-and-metered skip (`metric=retry_sweep_skip`, reason). Terminal runs are excluded by the partial index predicate and `IsTerminal()`.
-- **Redrive authorization.** Operator principal required; actor/reason/correlation are audited in both `delivery_redrives` and `operator_audit_log`.
+- **Sweeper idempotent.** Cả hai đợt quét đều chọn theo vị từ và hành động qua `TransitionRun` với `expected_version`. Hai replica đua nhau ⇒ một bên thắng CAS, bên kia nhận `stale_version` và bỏ qua.
+- **Crash giữa lúc ra quyết định.** `Decide` là thuần và được thực thi trong transaction chuyển trạng thái duy nhất; crash trước transaction để lượt chạy nguyên vẹn và đợt quét sau sẽ thử lại. Không tồn tại trạng thái "đỗ một nửa".
+- **Ngữ nghĩa DLQ.** Dispatcher đưa vào dead letter sau `MaxAttempts`. Redrive xóa `dead_lettered_at`/`dead_letter_reason` và chèn `delivery_redrives` trong một transaction; redrive **không** xóa lịch sử DLQ — `attempt` và các `dead_letter_*` trước đó vẫn hiển thị qua các dòng redrive. Lần redrive thứ hai không có tác dụng.
+- **Không mất mát âm thầm.** Mọi kết cục hoặc là một chuyển trạng thái có kiểm toán, hoặc là một lần bỏ qua được ghi log và đo đếm (`metric=retry_sweep_skip`, lý do). Các lượt chạy kết thúc bị loại bởi vị từ của partial index và `IsTerminal()`.
+- **Phân quyền redrive.** Yêu cầu principal operator; actor/reason/correlation được kiểm toán ở cả `delivery_redrives` và `operator_audit_log`.
 
-Test matrix (abridged): RT-01 classifier mapping, RT-02 backoff bounds and ±20% jitter, RT-03 retry vs fail at budget boundary, RT-04 poison → block, RT-05 `retry_due` before due ⇒ `invalid_transition`, RT-06 sweeper ignores terminal runs, RT-07 two replicas ⇒ one commit, RT-08 exhaustion audit chain, RT-09 redrive idempotence, RT-10 policy actor cannot `resume`, RT-11 staging worker-kill recovery, RT-12 QA-fail terminates with no Draft PR.
+Ma trận kiểm thử (rút gọn): RT-01 ánh xạ của classifier, RT-02 giới hạn backoff và jitter ±20%, RT-03 retry vs fail tại biên ngân sách, RT-04 poison → block, RT-05 `retry_due` trước hạn ⇒ `invalid_transition`, RT-06 sweeper bỏ qua các lượt chạy kết thúc, RT-07 hai replica ⇒ một commit, RT-08 chuỗi kiểm toán khi cạn ngân sách, RT-09 tính idempotent của redrive, RT-10 actor policy không thể `resume`, RT-11 phục hồi khi worker bị kill trên staging, RT-12 QA-fail kết thúc không có Draft PR.
 
-## Open items
+## Hạng mục mở
 
-| ID | Decision | Status |
+| ID | Quyết định | Trạng thái |
 |---|---|---|
-| D-11.1 | Defaults `MaxAttempts=3`, `BaseDelay=30s`, `MaxDelay=10m`, factor 2, jitter ±20%, policy id `vtx-retry-policy/v1` stamped on run + audit | DECIDED (recommended) |
-| D-11.2 | **Backward retry** (e.g. QA-fail → re-run `coding`) needs a `RetryTarget` field on `schedule_retry` — a VTX-3 domain amendment | **STAKEHOLDER** — MVP alternative: functional failures terminate and re-entry happens via a new Jira intent (fresh run, FR-REG-004); keeps the state machine a DAG |
-| D-11.3 | Recovery sweeper is an in-process loop with `SKIP LOCKED`-style claim, not a Temporal activity | DECIDED (recommended) |
-| D-11.4 | `non_retryable`/poison ⇒ `block` rather than immediate `fail` | DECIDED (recommended) — preserves evidence for investigation |
-| D-11.5 | `evidence_pending` retries share the run's global `MaxAttempts` (no separate sub-budget) | DECIDED — simpler audit; a dedicated cap can be a policy-map entry later |
-| D-11.6 | Who may `retry_due`: `scheduler` and `policy`; sweeper location is a deployment detail | DECIDED — contract unchanged |
-| D-11.7 | `cancel` is operator/policy-only and terminal; no revive path | DECIDED — restated so no lane adds one |
+| D-11.1 | Mặc định `MaxAttempts=3`, `BaseDelay=30s`, `MaxDelay=10m`, factor 2, jitter ±20%, policy id `vtx-retry-policy/v1` được đóng dấu lên lượt chạy + kiểm toán | DECIDED (recommended) |
+| D-11.2 | **Thử lại lùi** (ví dụ QA-fail → chạy lại `coding`) cần trường `RetryTarget` trên `schedule_retry` — một sửa đổi domain của VTX-3 | **STAKEHOLDER** — phương án MVP: các thất bại chức năng kết thúc và việc vào lại diễn ra qua một intent Jira mới (lượt chạy mới, FR-REG-004); giữ máy trạng thái là một DAG |
+| D-11.3 | Sweeper phục hồi là một vòng lặp trong tiến trình với claim kiểu `SKIP LOCKED`, không phải Temporal activity | DECIDED (recommended) |
+| D-11.4 | `non_retryable`/poison ⇒ `block` thay vì `fail` ngay lập tức | DECIDED (recommended) — giữ bằng chứng để điều tra |
+| D-11.5 | Các lần thử lại `evidence_pending` dùng chung `MaxAttempts` toàn cục của lượt chạy (không có ngân sách con riêng) | DECIDED — kiểm toán đơn giản hơn; một giới hạn riêng có thể trở thành mục trong policy-map sau này |
+| D-11.6 | Ai được phép `retry_due`: `scheduler` và `policy`; vị trí sweeper là chi tiết triển khai | DECIDED — contract không đổi |
+| D-11.7 | `cancel` chỉ dành cho operator/policy và là kết thúc; không có đường hồi sinh | DECIDED — nhắc lại để không làn nào thêm đường đó |
 
-## Related
+## Liên quan
 
-- [Home](Home)
-- [Quality-Gate](Quality-Gate) — source of `evidence_pending` / `gate_fail` classes
-- [Draft-PR](Draft-PR) — consumes the same retry budget semantics for GitHub faults
-- [Scheduler](Scheduler) — sweeper and `retry_due` driver
-- [Task-Registry](Task-Registry) — transition verbs, CAS, lease fencing
-- [Dashboard](Dashboard) — triage list, DLQ redrive UI
-- [Orchestrator-Extension](Orchestrator-Extension)
+- [Trang chủ](Home)
+- [Cổng chất lượng](Quality-Gate) — nguồn của các lớp `evidence_pending` / `gate_fail`
+- [Draft PR](Draft-PR) — dùng cùng ngữ nghĩa ngân sách thử lại cho các lỗi GitHub
+- [Bộ lập lịch](Scheduler) — sweeper và driver `retry_due`
+- [Sổ đăng ký tác vụ](Task-Registry) — các động từ chuyển trạng thái, CAS, lease fencing
+- [Bảng điều khiển](Dashboard) — danh sách phân loại, UI redrive DLQ
+- [Tiện ích mở rộng Orchestrator](Orchestrator-Extension)

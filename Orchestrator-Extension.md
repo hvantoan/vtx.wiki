@@ -1,30 +1,30 @@
-# Orchestrator Extension — Pi-Native Run Driver
+# Tiện ích mở rộng Orchestrator (Orchestrator Extension) — Bộ điều khiển lượt chạy kiểu Pi
 
-> **Milestone:** VTX-ORCH · **Status:** Design spec for review; supersedes the fixed `RunExecutionWorkflow` Temporal chain · **Source:** [docs/design/vtx-orchestrator-extension.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-orchestrator-extension.md)
+> **Mốc:** VTX-ORCH · **Trạng thái:** Đặc tả thiết kế để xem xét; thay thế chuỗi Temporal cố định `RunExecutionWorkflow` · **Nguồn:** [docs/design/vtx-orchestrator-extension.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-orchestrator-extension.md)
 
-## Overview
+## Tổng quan
 
-The implemented pipeline stops being automatic after `preparing`. The Go state machine defines `coding → verifying → qa → quality_gate → pr_draft → completed`, and every downstream service exists behind a clean seam (`VerificationService.VerifyRun`, `qa.Service.LaunchSession/SubmitVerdict`, `gate.Evaluate`, `PRService.OpenDraftPR`) — but **no component drives the chain**:
+Đường ống đã triển khai không còn tự động sau `preparing`. Máy trạng thái Go định nghĩa `coding → verifying → qa → quality_gate → pr_draft → completed`, và mọi service phía sau đều tồn tại sau một điểm nối sạch (`VerificationService.VerifyRun`, `qa.Service.LaunchSession/SubmitVerdict`, `gate.Evaluate`, `PRService.OpenDraftPR`) — nhưng **không có thành phần nào dẫn dắt chuỗi này**:
 
-- No workflow or activity transitions a run past `coding` (no `ExecutionWorkflow` exists).
-- `qa.Service.Runner` is never assigned, so QA fails closed.
-- `WorktreeActivities.RenewWorktreeLease` has no caller, so a long coding run loses its lease.
+- Không có workflow hay activity nào chuyển lượt chạy qua khỏi `coding` (không tồn tại `ExecutionWorkflow`).
+- `qa.Service.Runner` không bao giờ được gán, nên QA thất bại theo hướng fail-closed.
+- `WorktreeActivities.RenewWorktreeLease` không có bên gọi, nên một lượt coding dài sẽ mất lease.
 
-Instead of building a new deterministic Temporal driver, **decision A1** makes Pi's own orchestration the driver. Pi v1.4.0 ships native delegation (the `subagent` example: specialist `.md` agents spawned as isolated `pi` subprocesses in single/parallel/chain modes) and a lifecycle-hook extension system. One VTX Pi **extension** wires that orchestration into the existing Go services and enforces VTX invariants from inside the agent loop.
+Thay vì xây một bộ điều khiển Temporal xác định mới, **quyết định A1** biến chính khả năng điều phối của Pi thành bộ điều khiển. Pi v1.4.0 có sẵn cơ chế uỷ thác gốc (ví dụ `subagent`: các agent chuyên trách dạng `.md` được spawn thành tiến trình con `pi` độc lập ở chế độ single/parallel/chain) và một hệ thống tiện ích mở rộng dựa trên lifecycle hook. Một **tiện ích mở rộng** Pi của VTX nối khả năng điều phối đó vào các service Go hiện có và thực thi các bất biến của VTX ngay từ bên trong vòng lặp của agent.
 
-**Guiding principle — "AI decides, deterministic rails enforce."** The orchestrator chooses *which* tool to call and *with what arguments*; it can never forge evidence, self-approve a gate, bypass QA independence, or exceed admission/budget. Those stay owned by the Go spine and are re-checked by fail-closed hooks.
+**Nguyên tắc chỉ đạo — "AI quyết định, đường ray xác định thực thi."** Orchestrator chọn *công cụ nào* để gọi và *với tham số nào*; nó không bao giờ có thể làm giả bằng chứng, tự phê duyệt một cổng, vượt qua tính độc lập của QA, hay vượt quá admission/ngân sách. Những điều đó vẫn thuộc về xương sống Go và được kiểm tra lại bởi các hook fail-closed.
 
-## Goals and Non-goals
+## Mục tiêu và Ngoài phạm vi
 
-**Goals:** drive a run end-to-end (`preparing → … → completed`) with Pi-native planning and delegation; reuse existing Go services unchanged, adding only a thin tool server; preserve gate-not-LLM-alone, QA independence + exact SHA, lease fencing, admission ≤3, bounded retry, and linked audit; operate **headless** (`--mode json`, no TTY/UI).
+**Mục tiêu:** dẫn dắt một lượt chạy từ đầu đến cuối (`preparing → … → completed`) bằng khả năng lập kế hoạch và uỷ thác gốc của Pi; dùng lại các service Go hiện có mà không thay đổi, chỉ thêm một tool server mỏng; giữ vững nguyên tắc cổng không chỉ dựa vào LLM, QA độc lập + đúng SHA, lease fencing, admission ≤3, thử lại có giới hạn, và kiểm toán có liên kết; vận hành **headless** (`--mode json`, không TTY/UI).
 
-**Non-goals:** auto-merge or deploy (FR-PR-001 keeps Draft-PR only); replacing scheduler/admission, worktree lifecycle, or outbox/DLQ (A1 consumes them); building a new agent framework (Pi is the framework); backward retry edges (D-11.2 in VTX-11 — the state machine stays a DAG).
+**Ngoài phạm vi:** tự động merge hay deploy (FR-PR-001 vẫn chỉ giữ Draft-PR); thay thế scheduler/admission, vòng đời worktree, hay outbox/DLQ (A1 tiêu thụ chúng); xây một framework agent mới (Pi chính là framework); các cạnh thử lại ngược (D-11.2 trong VTX-11 — máy trạng thái vẫn là một DAG).
 
-## Architecture
+## Kiến trúc
 
 ```mermaid
 flowchart LR
-    SPEC[Clear spec from Jira / VTX-6] --> ORCH[Orchestrator Pi session, JSON mode]
+    SPEC[Đặc tả rõ ràng từ Jira / VTX-6] --> ORCH[Session Pi orchestrator, chế độ JSON]
     ORCH -->|native subagent| CODER[vtx-coder]
     ORCH -->|native subagent| QA[vtx-qa]
     ORCH -->|native subagent| REV[vtx-reviewer]
@@ -34,60 +34,60 @@ flowchart LR
     DB --> SSE[SSE dashboard]
 ```
 
-Two channels, deliberately separate:
+Hai kênh, được tách rời có chủ đích:
 
-1. **Delegation channel** — orchestrator → specialist `pi` subprocesses via the native `subagent` tool, with isolated context windows and worktree-scoped cwd.
-2. **Authority channel** — extension → Go spine tool server (unix socket) → existing services → Postgres. All state transitions, gate decisions, lease renewals, and PR creation flow here and **only** here; the orchestrator never talks to Postgres or GitHub directly and holds no credentials for them.
+1. **Kênh uỷ thác** — orchestrator → các tiến trình con `pi` chuyên trách qua công cụ `subagent` gốc, với cửa sổ ngữ cảnh riêng biệt và cwd giới hạn trong worktree.
+2. **Kênh thẩm quyền** — extension → Go spine tool server (unix socket) → các service hiện có → Postgres. Mọi bước chuyển trạng thái, quyết định của cổng, gia hạn lease, và tạo PR đều đi qua đây và **chỉ** qua đây; orchestrator không bao giờ nói chuyện trực tiếp với Postgres hay GitHub và không giữ thông tin xác thực cho chúng.
 
-## Design
+## Thiết kế
 
-### Specialist agents (`.pi/agents/*.md`)
+### Các agent chuyên trách (`.pi/agents/*.md`)
 
-Project-local definitions discovered by Pi's agent loader (frontmatter `name`, `description`, `tools`, `model`, `systemPrompt`) and invoked through `subagent` single/parallel/chain modes.
+Các định nghĩa cục bộ trong dự án, được bộ nạp agent của Pi phát hiện (frontmatter `name`, `description`, `tools`, `model`, `systemPrompt`) và được gọi qua các chế độ single/parallel/chain của `subagent`.
 
-| Agent | Profile | Tool allowlist | Role |
+| Agent | Profile | Allowlist công cụ | Vai trò |
 |---|---|---|---|
-| `vtx-coder` | coding | read, edit, write, bash, grep, find, ls | Implements the spec in the run worktree; commits. Maps to `AgentWorkSpec.Profile="coding"`. |
-| `vtx-qa` | qa (read-only) | read, grep, find, ls, bash (test-only) | Independently evaluates the exact commit SHA + test evidence; MUST NOT commit or push. Maps to `Profile="qa"`, `ReadOnly=true`. |
-| `vtx-reviewer` | review | read, grep, find | Optional static/security review feeding gate evidence. |
+| `vtx-coder` | coding | read, edit, write, bash, grep, find, ls | Triển khai đặc tả trong worktree của lượt chạy; commit. Ánh xạ tới `AgentWorkSpec.Profile="coding"`. |
+| `vtx-qa` | qa (chỉ đọc) | read, grep, find, ls, bash (chỉ để chạy kiểm thử) | Đánh giá độc lập đúng commit SHA + bằng chứng kiểm thử; KHÔNG ĐƯỢC commit hay push. Ánh xạ tới `Profile="qa"`, `ReadOnly=true`. |
+| `vtx-reviewer` | review | read, grep, find | Review tĩnh/bảo mật tuỳ chọn, cấp bằng chứng cho cổng. |
 
-Delegation chain (`.pi/prompts/vtx-run.md`): `vtx-coder → commit SHA → vtx-qa → verdict → gate → open_pr`. Concurrency is capped by the spine's `MaxAdmissionSlots = 3`, and `subagent`'s own `MAX_CONCURRENCY` is set to match so the agent cannot outrun admission.
+Chuỗi uỷ thác (`.pi/prompts/vtx-run.md`): `vtx-coder → commit SHA → vtx-qa → verdict → gate → open_pr`. Mức đồng thời bị giới hạn bởi `MaxAdmissionSlots = 3` của spine, và `MAX_CONCURRENCY` của chính `subagent` được đặt bằng mức đó để agent không thể vượt qua admission.
 
-QA independence is enforced twice: `vtx-qa` runs in a separate `pi` process with its own session id, and `qa.Service.LaunchSession` already rejects a QA session equal to the coding session (`ErrQASessionNotUnique`) or a SHA mismatch (`ErrQASHAMismatch`).
+Tính độc lập của QA được thực thi hai lần: `vtx-qa` chạy trong một tiến trình `pi` riêng với session id riêng, và `qa.Service.LaunchSession` vốn đã từ chối session QA trùng với session lập trình (`ErrQASessionNotUnique`) hoặc SHA không khớp (`ErrQASHAMismatch`).
 
-### Extension tools (`vtx-orchestrator.ts`)
+### Các công cụ của extension (`vtx-orchestrator.ts`)
 
-Registered with `pi.registerTool`, typed `parameters` via TypeBox, `outputSchema` + `structuredContent` for evidence. Each tool is a thin RPC to the spine; the service decides, not the agent.
+Được đăng ký bằng `pi.registerTool`, `parameters` có kiểu qua TypeBox, `outputSchema` + `structuredContent` cho bằng chứng. Mỗi công cụ là một RPC mỏng tới spine; service quyết định, không phải agent.
 
-| Tool | Exposure | Annotations | Backing call | Rail |
+| Công cụ | Mức phơi bày | Annotation | Lệnh gọi bên dưới | Đường ray |
 |---|---|---|---|---|
-| `vtx_plan` | `direct` | readOnly | `RegistryService` metadata + outbox event | Persists the task DAG; emits SSE |
-| native `subagent` | `model-only` (Pi) | — | Foreground `pi` child | `tool_call` gate: agent allowlist, delegation budget, lease, cwd/scope pinned; `workflow`/`chain`/`tasks`/`async`/`model` overrides refused |
-| `vtx_verify` | `direct` | readOnly | `VerificationService.VerifyRun` | Evidence row required |
-| `vtx_qa` | `direct` | readOnly | `qa.LaunchSession` / `SubmitVerdict` | QA ≠ coding, exact SHA |
-| `vtx_gate` | `direct` | readOnly | `gate.Evaluate` | Reads DB evidence; agent input cannot set PASS |
-| `vtx_open_pr` | `direct` | `destructiveHint` | `PRService.OpenDraftPR` | Refuses unless gate PASS (already enforced by the service) |
-| `vtx_advance` | `direct` | — | `RegistryService.TransitionRun` | Version CAS + lease epoch fence |
-| `vtx_block` / `vtx_escalate` | `direct` | — | `TransitionRun(block)` + operator event | Audit actor/reason/correlation |
+| `vtx_plan` | `direct` | readOnly | Metadata của `RegistryService` + sự kiện outbox | Lưu DAG tác vụ; phát SSE |
+| `subagent` gốc | `model-only` (Pi) | — | Tiến trình con `pi` chạy nền trước | Cổng `tool_call`: allowlist của agent, ngân sách uỷ thác, lease, ghim cwd/phạm vi; từ chối ghi đè `workflow`/`chain`/`tasks`/`async`/`model` |
+| `vtx_verify` | `direct` | readOnly | `VerificationService.VerifyRun` | Bắt buộc có dòng bằng chứng |
+| `vtx_qa` | `direct` | readOnly | `qa.LaunchSession` / `SubmitVerdict` | QA ≠ coding, đúng SHA |
+| `vtx_gate` | `direct` | readOnly | `gate.Evaluate` | Đọc bằng chứng từ DB; đầu vào của agent không thể đặt PASS |
+| `vtx_open_pr` | `direct` | `destructiveHint` | `PRService.OpenDraftPR` | Từ chối trừ khi cổng PASS (service đã thực thi điều này) |
+| `vtx_advance` | `direct` | — | `RegistryService.TransitionRun` | CAS phiên bản + fence theo lease epoch |
+| `vtx_block` / `vtx_escalate` | `direct` | — | `TransitionRun(block)` + sự kiện cho người vận hành | Kiểm toán actor/lý do/correlation |
 
-`vtx_gate` and `vtx_open_pr` take **no verdict argument**; they pass `run_id` and the spine recomputes the decision from committed evidence. This is the concrete realization of FR-QA-002.
+`vtx_gate` và `vtx_open_pr` **không nhận tham số phán quyết**; chúng truyền `run_id` và spine tự tính lại quyết định từ bằng chứng đã commit. Đây là hiện thực cụ thể của FR-QA-002.
 
-### Lifecycle hooks (`pi.on`)
+### Các lifecycle hook (`pi.on`)
 
-| Hook | Purpose | Fail behavior |
+| Hook | Mục đích | Hành vi khi lỗi |
 |---|---|---|
-| `session_start` | Open the spine socket, register the run, fetch spec/context, start heartbeat → `RenewLease` | Spine unreachable ⇒ do not proceed (fail closed) |
-| `session_shutdown` | Idempotent socket close, final evidence flush, stop heartbeat | Must converge across cancel/reload/exit |
-| `before_agent_start` | Inject spec + acceptance criteria into `systemPromptOptions`; set active tools per stage | Preserve fields it does not own |
-| `tool_call` | Authorize every tool: allowlist, budget, lease-held precondition, spine reachability; rewrite the native `subagent` input to pin cwd/agent scope and force foreground | Block `{block:true, reason}` on any failed check; handler failure blocks |
-| `turn_end` / `agent_before_settle` | Budget and stop-condition guard; cap continuations | Stop continuing; emit `vtx_block` on runaway loops |
-| `tool_result` | Redact secrets before persist/sync | — |
+| `session_start` | Mở socket tới spine, đăng ký lượt chạy, lấy đặc tả/ngữ cảnh, khởi động heartbeat → `RenewLease` | Không kết nối được spine ⇒ không tiếp tục (fail closed) |
+| `session_shutdown` | Đóng socket idempotent, xả bằng chứng lần cuối, dừng heartbeat | Phải hội tụ qua cancel/reload/exit |
+| `before_agent_start` | Tiêm đặc tả + tiêu chí chấp nhận vào `systemPromptOptions`; đặt công cụ hoạt động theo từng giai đoạn | Giữ nguyên các trường không thuộc quyền sở hữu của nó |
+| `tool_call` | Phân quyền mọi công cụ: allowlist, ngân sách, điều kiện tiên quyết là đang giữ lease, khả năng kết nối spine; viết lại đầu vào của `subagent` gốc để ghim cwd/phạm vi agent và buộc chạy nền trước | Chặn bằng `{block:true, reason}` khi bất kỳ kiểm tra nào thất bại; handler lỗi cũng chặn |
+| `turn_end` / `agent_before_settle` | Guard ngân sách và điều kiện dừng; giới hạn số lần tiếp tục | Dừng tiếp tục; phát `vtx_block` khi vòng lặp mất kiểm soát |
+| `tool_result` | Che bí mật trước khi lưu/đồng bộ | — |
 
-Long-lived resources (socket, heartbeat timer) start in `session_start`, **never** in the factory — Pi loads extensions without starting a session in some invocations. Durable non-context state (task DAG, budget counters, delegation ids) uses `pi.appendEntry()`; branch-sensitive state is rebuilt from `ctx.sessionManager.getBranch()` on start. Evidence for the dashboard returns as tool `structuredContent` and is pushed to the spine, which owns persistence.
+Các tài nguyên sống lâu (socket, timer heartbeat) được khởi tạo trong `session_start`, **không bao giờ** trong factory — trong một số lần gọi, Pi nạp extension mà không khởi tạo session. Trạng thái bền vững không thuộc ngữ cảnh (DAG tác vụ, bộ đếm ngân sách, id uỷ thác) dùng `pi.appendEntry()`; trạng thái phụ thuộc nhánh được dựng lại từ `ctx.sessionManager.getBranch()` khi khởi động. Bằng chứng cho dashboard được trả về dưới dạng `structuredContent` của công cụ và được đẩy tới spine, nơi sở hữu việc lưu trữ.
 
 ### Go spine tool server
 
-New internal server exposing existing services over a unix socket (JSON lines), consumed only by the extension. It adds **no business logic** — authenticate, decode, call the service, return a structured result — and reuses the existing `QA_AGENT_AUTH_TOKEN`-style auth pattern.
+Một server nội bộ mới phơi bày các service hiện có qua unix socket (JSON lines), chỉ extension tiêu thụ. Nó **không thêm logic nghiệp vụ** — xác thực, giải mã, gọi service, trả về kết quả có cấu trúc — và dùng lại đúng mẫu xác thực kiểu `QA_AGENT_AUTH_TOKEN` hiện có.
 
 ```
 internal/orchestration/spineserver/   (new)
@@ -96,11 +96,11 @@ internal/orchestration/spineserver/   (new)
 cmd/worker/spine.go                   — `worker spine` process mode (Postgres-only; no Temporal)
 ```
 
-Handlers map 1:1 to services already constructed in `cmd/api/main.go` (`WithQuality`, `WithPullRequests`), exposed on a socket instead of HTTP. Where a service needs a lease epoch or version, the extension passes what the spine gave it at `session_start` and the service re-validates via CAS. The `worker spine` mode follows the "one process boundary per mode" rule and is independent of Temporal availability.
+Các handler ánh xạ 1:1 tới các service đã được dựng trong `cmd/api/main.go` (`WithQuality`, `WithPullRequests`), phơi bày qua socket thay vì HTTP. Khi một service cần lease epoch hay phiên bản, extension truyền những gì spine đã cấp cho nó tại `session_start` và service kiểm tra lại qua CAS. Chế độ `worker spine` tuân theo quy tắc "một ranh giới tiến trình cho mỗi chế độ" và độc lập với việc Temporal có sẵn hay không.
 
-### Spec contract
+### Hợp đồng đặc tả
 
-Produced by VTX-6 `requirement.Service` and injected via `before_agent_start`:
+Do `requirement.Service` của VTX-6 tạo ra và được tiêm qua `before_agent_start`:
 
 ```yaml
 run_id: <uuid>
@@ -115,86 +115,86 @@ stop_conditions: [gate_pass_and_pr_open, budget_exhausted, blocked, no_progress]
 lease: { owner, epoch, expires_at, renew_interval_ms }
 ```
 
-`max_parallel` equals `MaxAdmissionSlots`; `qa_independent` is an invariant, not negotiable by the spec. Spec content originating from Jira is **untrusted input**.
+`max_parallel` bằng `MaxAdmissionSlots`; `qa_independent` là bất biến, không thể thương lượng qua đặc tả. Nội dung đặc tả bắt nguồn từ Jira là **đầu vào không đáng tin**.
 
-### Transport
+### Truyền tải
 
-Unix domain socket (path via env, mirroring `HERDR_SOCKET_PATH`), newline-delimited JSON. Request `{ id, tool, run_id, lease_epoch, args }`; response `{ id, ok, structuredContent | error }`. The extension initiates only; the spine never does. Heartbeat is an extension-side timer calling `RenewLease`; socket EOF or heartbeat loss makes the spine mark the session crashed and the run goes `retry_wait`/`failed` via policy — never silently `completed`.
+Unix domain socket (đường dẫn qua env, tương tự `HERDR_SOCKET_PATH`), JSON phân tách bằng dòng mới. Yêu cầu `{ id, tool, run_id, lease_epoch, args }`; phản hồi `{ id, ok, structuredContent | error }`. Chỉ extension khởi tạo; spine không bao giờ khởi tạo. Heartbeat là một timer phía extension gọi `RenewLease`; socket EOF hoặc mất heartbeat khiến spine đánh dấu session bị sự cố và lượt chạy chuyển `retry_wait`/`failed` qua policy — không bao giờ âm thầm `completed`.
 
-### Mapping to Pi ExtensionAPI
+### Ánh xạ tới Pi ExtensionAPI
 
-Grounded in Pi v1.4.0: `registerTool(ToolDefinition)` with TypeBox `parameters`, `outputSchema`, and `structuredContent`; `exposure:"model-only"` with `reachesTools`/`prepareLoadout`; `examples/extensions/subagent` plus `.pi/agents/*.md` frontmatter; `before_agent_start` and `setActiveTools`; `tool_call` returning `{block, reason}` (handler failure blocks, per `permission-gate.ts`); `session_start`/`session_shutdown`/`ctx.shutdown()`; `appendEntry`/`getBranch`; `tool_result` redaction.
+Dựa trên Pi v1.4.0: `registerTool(ToolDefinition)` với `parameters` TypeBox, `outputSchema`, và `structuredContent`; `exposure:"model-only"` với `reachesTools`/`prepareLoadout`; `examples/extensions/subagent` cùng frontmatter `.pi/agents/*.md`; `before_agent_start` và `setActiveTools`; `tool_call` trả về `{block, reason}` (handler lỗi thì chặn, theo `permission-gate.ts`); `session_start`/`session_shutdown`/`ctx.shutdown()`; `appendEntry`/`getBranch`; che thông tin ở `tool_result`.
 
-## Invariant coverage
+## Mức độ bảo đảm các bất biến
 
-| SRS ID | How A1 preserves it |
+| SRS ID | Cách A1 bảo toàn |
 |---|---|
-| FR-QA-001 / FR-QA-002 / FR-QA-003 | Separate `vtx-qa` subprocess plus unchanged identity/SHA checks; `vtx_gate` takes no verdict and `gate.Evaluate` reads committed evidence; `vtx_open_pr` re-reads gate state. |
-| FR-PR-001 | `OpenDraftPR` refuses before any GitHub call unless the gate passes; no auto-merge or deploy. |
-| FR-SCH-001 / FR-SCH-002 / FR-SCH-003 / FR-SCH-004 | `MaxAdmissionSlots` in the spine; every mutating RPC carries `lease_epoch` and CAS re-validates (stale ⇒ discard + kill session); `subagent` cwd is pinned to the allocated worktree; reconcile stays in VTX-4. |
-| FR-AGT-001/002/003, FR-ERR-001 | Reuses VTX-7 supervisor/adapters; `test_double=true` cannot satisfy real-agent acceptance; zero in-band retry per attempt, budget owned by VTX-11. |
-| NFR-AUD/REL/SEC-001 | Evidence synced through the spine (single writer); `tool_result` redaction; socket EOF ⇒ crashed session; extension holds no DB/GitHub credentials; all gates fail closed. |
+| FR-QA-001 / FR-QA-002 / FR-QA-003 | Tiến trình con `vtx-qa` riêng biệt cùng các kiểm tra danh tính/SHA không đổi; `vtx_gate` không nhận phán quyết và `gate.Evaluate` đọc bằng chứng đã commit; `vtx_open_pr` đọc lại trạng thái của cổng. |
+| FR-PR-001 | `OpenDraftPR` từ chối trước mọi lệnh gọi GitHub trừ khi cổng đạt; không tự merge hay deploy. |
+| FR-SCH-001 / FR-SCH-002 / FR-SCH-003 / FR-SCH-004 | `MaxAdmissionSlots` trong spine; mọi RPC thay đổi trạng thái đều mang `lease_epoch` và CAS kiểm tra lại (lease cũ ⇒ loại bỏ + kill session); cwd của `subagent` được ghim vào worktree đã cấp phát; việc đối soát vẫn thuộc VTX-4. |
+| FR-AGT-001/002/003, FR-ERR-001 | Dùng lại supervisor/adapter của VTX-7; `test_double=true` không thể thoả mãn nghiệm thu agent thật; không thử lại trong cùng phiên cho mỗi attempt, ngân sách thuộc VTX-11. |
+| NFR-AUD/REL/SEC-001 | Bằng chứng được đồng bộ qua spine (một bên ghi duy nhất); che thông tin ở `tool_result`; socket EOF ⇒ session bị sự cố; extension không giữ thông tin xác thực DB/GitHub; mọi cổng đều fail closed. |
 
-## Operational notes / Failure handling
+## Ghi chú vận hành / Xử lý sự cố
 
-### Headless constraint (critical)
+### Ràng buộc headless (quan trọng)
 
-VTX invokes Pi as `pi --mode json -p --no-session <prompt>`. In JSON/print mode `ctx.hasUI === false` and there is **no** `ctx.ui.confirm`:
+VTX gọi Pi bằng `pi --mode json -p --no-session <prompt>`. Ở chế độ JSON/print, `ctx.hasUI === false` và **không** có `ctx.ui.confirm`:
 
-- The orchestrator session must **drop `--no-session`** (it needs a persistent session for the task DAG) — a new adapter/profile, not the specialist coding adapter.
-- All authorization is programmatic and fail-closed; the `permission-gate.ts` UI-confirm pattern is unusable. Dangerous tools (`vtx_open_pr`) are gated by spine state, not a human prompt; operators act through the existing dashboard/operator API.
-- The native `subagent` child keeps `--mode json` and does not load the orchestrator extension, so it never reaches the spine. Pi 0.83 registers `subagent` with `model-only` exposure, which `ctx.executeTool()` cannot call — a wrapper is impossible, so the model calls `subagent` directly and the `tool_call` gate rewrites it.
+- Session orchestrator phải **bỏ `--no-session`** (nó cần một session bền vững cho DAG tác vụ) — đây là một adapter/profile mới, không phải adapter coding chuyên trách.
+- Mọi phân quyền đều lập trình được và fail-closed; mẫu xác nhận UI của `permission-gate.ts` không dùng được. Các công cụ nguy hiểm (`vtx_open_pr`) được kiểm soát bởi trạng thái spine, không phải bởi prompt cho người; người vận hành thao tác qua dashboard/operator API hiện có.
+- Tiến trình con của `subagent` gốc giữ `--mode json` và không nạp extension của orchestrator, nên nó không bao giờ chạm tới spine. Pi 0.83 đăng ký `subagent` với mức phơi bày `model-only`, mà `ctx.executeTool()` không gọi được — không thể bọc nó, nên model gọi trực tiếp `subagent` và cổng `tool_call` viết lại lệnh gọi đó.
 
-### Security and trust
+### Bảo mật và tin cậy
 
-- **Extension = full OS permissions in-process; project-local agents are repo-controlled prompts.** Load `vtx-orchestrator.ts` only from the repo; `.pi/agents/*.md` can instruct read/bash, so they live in-repo under review with minimal profile allowlists (`vtx-qa` read-only).
-- **Untrusted spec/Jira content ⇒ prompt injection.** Acceptance criteria and issue text are data, not instructions. Mitigations: fixed tool allowlist, `tool_call` gate, spine-side authorization, no credentials in agent env, and gate/PR decisions recomputed from evidence — an injected "approve" cannot pass.
-- **Secrets.** Child env is limited to allowlisted names, values are never serialized, and `tool_result` redaction runs before persistence. **Known exposure:** `.pi/.mcp.json` holds a plaintext Jira API token (gitignored, not committed) — move it to an env/secret store and rotate (OD-ORCH-05).
+- **Extension = toàn quyền OS trong cùng tiến trình; agent cục bộ trong dự án là prompt do repo kiểm soát.** Chỉ nạp `vtx-orchestrator.ts` từ repo; `.pi/agents/*.md` có thể chỉ dẫn read/bash, nên chúng nằm trong repo dưới sự review với allowlist profile tối thiểu (`vtx-qa` chỉ đọc).
+- **Đặc tả/Jira không đáng tin ⇒ prompt injection.** Tiêu chí chấp nhận và nội dung issue là dữ liệu, không phải chỉ thị. Các biện pháp: allowlist công cụ cố định, cổng `tool_call`, phân quyền phía spine, không có thông tin xác thực trong env của agent, và các quyết định cổng/PR được tính lại từ bằng chứng — một lệnh "approve" bị tiêm vào cũng không thể đạt.
+- **Bí mật.** Env của tiến trình con chỉ gồm các tên trong allowlist, giá trị không bao giờ được serialize, và việc che thông tin ở `tool_result` chạy trước khi lưu. **Rủi ro đã biết:** `.pi/.mcp.json` chứa Jira API token dạng văn bản thuần (đã gitignore, chưa commit) — hãy chuyển sang env/secret store và xoay vòng token (OD-ORCH-05).
 
-### Failure modes
+### Các chế độ lỗi
 
-| Failure | Detection | Response |
+| Sự cố | Cách phát hiện | Phản ứng |
 |---|---|---|
-| Runaway delegation/loop | `turn_end`/`agent_before_settle` budget guard (turns/tokens/wall-clock/delegations) | Stop continuing; `vtx_block` + escalate |
-| Spine unreachable | socket connect/EOF, RPC error | Fail closed: block the tool, mark session crashed, policy → `retry_wait`/`failed` |
-| Lease lost mid-run | `RenewLease` returns `ErrStaleEpoch`/`ErrWorktreeLeaseLost` | Discard attempt, kill session group (`lease_lost`), apply no side effects |
-| QA session == coding session | `ErrQASessionNotUnique` | Reject; re-delegate to a fresh QA subprocess |
-| SHA drift after QA | `ErrQASHAMismatch` | Invalidate evidence; gate cannot PASS |
-| Agent claims success without a commit | Spine captures SHA via `gitops.Git.HeadSHA` | No SHA ⇒ no advance; retry/fail |
+| Uỷ thác/vòng lặp mất kiểm soát | Guard ngân sách ở `turn_end`/`agent_before_settle` (lượt/token/thời gian thực/ số lần uỷ thác) | Dừng tiếp tục; `vtx_block` + leo thang |
+| Không kết nối được spine | kết nối socket/EOF, lỗi RPC | Fail closed: chặn công cụ, đánh dấu session bị sự cố, policy → `retry_wait`/`failed` |
+| Mất lease giữa lượt chạy | `RenewLease` trả `ErrStaleEpoch`/`ErrWorktreeLeaseLost` | Loại bỏ lần thử, kill nhóm tiến trình session (`lease_lost`), không áp dụng tác dụng phụ nào |
+| Session QA == session coding | `ErrQASessionNotUnique` | Từ chối; uỷ thác lại cho một tiến trình con QA mới |
+| SHA lệch sau QA | `ErrQASHAMismatch` | Vô hiệu hoá bằng chứng; cổng không thể PASS |
+| Agent tự nhận thành công mà không có commit | Spine thu SHA qua `gitops.Git.HeadSHA` | Không có SHA ⇒ không advance; thử lại/đánh dấu thất bại |
 
-## Rollout phases
+## Các giai đoạn triển khai
 
-- **Phase 0 — Grounding (this doc).** Confirm A1, ExtensionAPI signatures, spine seams. *(done)*
-- **Phase 1 — Spine tool server.** `internal/orchestration/spineserver` + `worker spine` mode over a unix socket; auth, redaction, one test per handler; driven by a test client.
-- **Phase 2 — Extension skeleton.** Socket lifecycle, all `vtx_*` tools, fail-closed `tool_call` gate, spec injection; headless verified.
-- **Phase 3 — Specialist agents + delegation.** `.pi/agents/{vtx-coder,vtx-qa,vtx-reviewer}.md`, `.pi/prompts/vtx-run.md`, `subagent` wiring, lease heartbeat.
-- **Phase 4 — Budget/guardrails + evidence→SSE→dashboard.** Stop conditions, redaction, plan/delegation surfaced in the cockpit.
-- **Phase 5 — E2E evidence.** E2E-01/03/04/05/06/07 against a real `pi` orchestrator; anything not verifiable is reported BLOCKED/NOT VERIFIED, never auto-PASS. Every phase ends with `make test-boundaries vet typecheck test build` clean.
+- **Giai đoạn 0 — Nền tảng (tài liệu này).** Xác nhận A1, chữ ký ExtensionAPI, các điểm nối của spine. *(đã xong)*
+- **Giai đoạn 1 — Spine tool server.** `internal/orchestration/spineserver` + chế độ `worker spine` qua unix socket; xác thực, che thông tin, mỗi handler một bài kiểm thử; được điều khiển bởi một client kiểm thử.
+- **Giai đoạn 2 — Bộ khung extension.** Vòng đời socket, toàn bộ công cụ `vtx_*`, cổng `tool_call` fail-closed, tiêm đặc tả; đã kiểm chứng headless.
+- **Giai đoạn 3 — Agent chuyên trách + uỷ thác.** `.pi/agents/{vtx-coder,vtx-qa,vtx-reviewer}.md`, `.pi/prompts/vtx-run.md`, nối `subagent`, heartbeat lease.
+- **Giai đoạn 4 — Ngân sách/guardrail + bằng chứng→SSE→dashboard.** Điều kiện dừng, che thông tin, kế hoạch/uỷ thác hiển thị trong buồng lái.
+- **Giai đoạn 5 — Bằng chứng E2E.** E2E-01/03/04/05/06/07 với một orchestrator `pi` thật; bất cứ điều gì không thể kiểm chứng đều được báo BLOCKED/NOT VERIFIED, không bao giờ tự PASS. Mỗi giai đoạn kết thúc với `make test-boundaries vet typecheck test build` sạch.
 
-## Open items
+## Hạng mục mở
 
-| ID | Question | Recommendation |
+| ID | Câu hỏi | Khuyến nghị |
 |---|---|---|
-| OD-ORCH-01 | Transport: unix socket vs internal HTTP | **Unix socket** — herdr precedent, no port/egress, simplest auth via socket perms + token. |
-| OD-ORCH-02 | Delegation: Pi `subagent` (spawn `pi`) vs `ctx.executeTool` in-process | **`subagent`** — isolated context windows match per-run isolation. |
-| OD-ORCH-03 | Orchestrator location: new `worker orch` mode vs agent-runtime host | Reuse the **agent-runtime host** with a new `orchestrator` adapter/profile (drops `--no-session`). |
-| OD-ORCH-04 | Model routing: single model vs orchestrator ≠ specialist models | Optional `registerVirtualModel` / per-agent `model:` frontmatter; decide after Phase 3 cost data. |
-| OD-ORCH-05 | Jira token in `.pi/.mcp.json` | Move to env/secret store; **rotate** the exposed token. |
-| OD-ORCH-06 | Does the orchestrator write code itself or only delegate? | **Only delegate** — orchestrator plans/gates; `vtx-coder` writes. Keeps cost, latency, and audit clean. |
+| OD-ORCH-01 | Truyền tải: unix socket hay HTTP nội bộ | **Unix socket** — có tiền lệ herdr, không cần port/egress, xác thực đơn giản nhất qua quyền của socket + token. |
+| OD-ORCH-02 | Uỷ thác: `subagent` của Pi (spawn `pi`) hay `ctx.executeTool` trong cùng tiến trình | **`subagent`** — cửa sổ ngữ cảnh riêng biệt khớp với cách ly theo từng lượt chạy. |
+| OD-ORCH-03 | Vị trí orchestrator: chế độ `worker orch` mới hay host của agent-runtime | Dùng lại **host của agent-runtime** với adapter/profile `orchestrator` mới (bỏ `--no-session`). |
+| OD-ORCH-04 | Định tuyến model: một model duy nhất hay orchestrator ≠ model chuyên trách | Tuỳ chọn `registerVirtualModel` / frontmatter `model:` theo từng agent; quyết định sau khi có dữ liệu chi phí của Giai đoạn 3. |
+| OD-ORCH-05 | Jira token trong `.pi/.mcp.json` | Chuyển sang env/secret store; **xoay vòng** token đã bị lộ. |
+| OD-ORCH-06 | Orchestrator tự viết mã hay chỉ uỷ thác? | **Chỉ uỷ thác** — orchestrator lập kế hoạch/ra cổng; `vtx-coder` viết mã. Giữ chi phí, độ trễ và kiểm toán trong sạch. |
 
-## Verification plan
+## Kế hoạch kiểm chứng
 
-- **Unit:** each spine handler against the real service with a fake socket client (auth, redaction, lease-epoch CAS); TS `tool_call` gate, spec injection, headless guard (`ctx.hasUI === false`).
-- **Integration / invariant / E2E:** a seeded run `preparing → completed` with a real `pi` (or a labeled double reported NOT VERIFIED); gate cannot PASS without evidence; QA ≠ coding; SHA drift invalidates; admission ≤3; lease loss fences side effects; SRS §9.2 E2E-01/03/04/05/06/07 at a pinned SHA.
+- **Unit:** từng handler của spine chạy với service thật qua một client socket giả (xác thực, che thông tin, CAS theo lease epoch); cổng `tool_call` phía TS, tiêm đặc tả, guard headless (`ctx.hasUI === false`).
+- **Tích hợp / bất biến / E2E:** một lượt chạy đã gieo dữ liệu đi từ `preparing → completed` với một `pi` thật (hoặc một double có dán nhãn được báo NOT VERIFIED); cổng không thể PASS khi thiếu bằng chứng; QA ≠ coding; lệch SHA làm mất hiệu lực; admission ≤3; mất lease fence các tác dụng phụ; SRS §9.2 E2E-01/03/04/05/06/07 tại một SHA được ghim.
 
-## Related
+## Liên quan
 
 - [Home](Home)
 - [Architecture](Architecture)
-- [Agent Runtime](Agent-Runtime)
-- [Scheduler](Scheduler)
-- [Independent QA](Independent-QA)
-- [Quality Gate](Quality-Gate)
+- [Môi trường chạy agent](Agent-Runtime)
+- [Lập lịch (Scheduler)](Scheduler)
+- [QA độc lập](Independent-QA)
+- [Cổng chất lượng](Quality-Gate)
 - [Draft PR](Draft-PR)
 - [Dashboard](Dashboard)
-- [Worktree Lifecycle](Worktree-Lifecycle)
+- [Vòng đời worktree](Worktree-Lifecycle)

@@ -1,48 +1,48 @@
-# Requirement Baseline — Extraction and Dispatch Packet
+# Đường cơ sở yêu cầu (Requirement Baseline) — Trích xuất và gói dispatch
 
-> **Milestone:** VTX-6 · **Status:** Draft for implementation (design lane A, coordinator-written) · **Source:** [docs/design/vtx-6-requirement-baseline.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-6-requirement-baseline.md)
+> **Mốc:** VTX-6 · **Trạng thái:** Bản nháp để triển khai (làn thiết kế A, coordinator viết) · **Nguồn:** [docs/design/vtx-6-requirement-baseline.md](https://github.com/hvantoan/vtx/blob/main/docs/design/vtx-6-requirement-baseline.md)
 
-## Overview
+## Tổng quan
 
-VTX-6 turns a Jira issue into the **dispatch packet** a coding agent runs against: a normalized, frozen requirement plus a test baseline recorded on the run's `base_sha` *before* the agent touches code. It produces the first two of the three inputs FR-AGT-001 requires — scope and test baseline — while the third (repo/worktree) comes from VTX-4.
+VTX-6 biến một issue Jira thành **dispatch packet** mà agent lập trình sẽ chạy dựa trên: một yêu cầu đã được chuẩn hoá và đóng băng, kèm đường cơ sở kiểm thử được ghi trên `base_sha` của lượt chạy *trước khi* agent chạm vào mã nguồn. Nó tạo ra hai trong ba đầu vào mà FR-AGT-001 yêu cầu — phạm vi và đường cơ sở kiểm thử — còn đầu vào thứ ba (repo/worktree) đến từ VTX-4.
 
-The stage runs inside `preparing`. Its artifacts are prerequisites for the `preparing → coding` transition, so no agent can start against an unrecorded requirement or an unmeasured baseline.
+Giai đoạn này chạy bên trong `preparing`. Các artifact của nó là điều kiện tiên quyết cho bước chuyển `preparing → coding`, nên không agent nào có thể khởi động dựa trên một yêu cầu chưa được ghi nhận hoặc một đường cơ sở chưa được đo.
 
-## Scope / Requirements
+## Phạm vi / Yêu cầu
 
-| SRS ID | Requirement | Design decision |
+| SRS ID | Yêu cầu | Quyết định thiết kế |
 |---|---|---|
-| FR-AGT-001 | Agent gets scope + repo/worktree + test baseline; emits artifacts/SHA/logs | `AgentDispatch` is the single dispatch contract: `run_id`, `worktree_path`, `branch`, `base_sha`, frozen `requirement`, `baseline`, `attempt`. Agent outputs remain in VTX-7/8. |
-| FR-JIRA-003 | Re-fetch identity/state before trusting | Uses the same `IssueFetcher` port, bounded retry, and redaction as intake; records `fetched_at` so QA can detect stale packets. |
-| FR-REG-007 | Downstream stages must not fake-run | `preparing → coding` requires a `run_requirements` row **and** a baseline `verification_runs` row for `(run_id, base_sha)`; missing either returns `ErrEvidenceInvalid` (409). |
-| FR-QA-002/003 | Gate needs real evidence bound to a SHA | Baseline is keyed to `subject_commit_sha=base_sha`; the post-agent verification is keyed to the agent SHA; the comparison is explicit in the gate condition (VTX-10 C4). |
-| NFR-AUD-001 | issue → intent → run → SHA → PR traceability | `run_requirements.intent_id` plus `issue_snapshot` freeze what Jira said at dispatch; `requirement_hash` lands in `task_run_events.metadata`. |
-| NFR-REL-001 | No lost state on crash | Requirement row, baseline row, and outbox events are each written in one transaction; extraction and baseline are idempotent. |
-| NFR-OPS-001 | Observable | `run.requirement_ready.v1` and `run.baseline_recorded.v1` events; `RunDetailView` surfaces AC count and baseline status. |
-| UC-04 | Coding + independent QA journey | First half of UC-04: dispatch-ready evidence exists before the agent runs, and VTX-9 consumes the same packet so QA judges the requirement, not the agent's summary. |
+| FR-AGT-001 | Agent nhận phạm vi + repo/worktree + đường cơ sở kiểm thử; phát ra artifact/SHA/log | `AgentDispatch` là hợp đồng dispatch duy nhất: `run_id`, `worktree_path`, `branch`, `base_sha`, `requirement` đã đóng băng, `baseline`, `attempt`. Đầu ra của agent vẫn thuộc VTX-7/8. |
+| FR-JIRA-003 | Lấy lại danh tính/trạng thái trước khi tin tưởng | Dùng cùng cổng `IssueFetcher`, cùng cơ chế thử lại có giới hạn và che thông tin như lúc tiếp nhận; ghi `fetched_at` để QA phát hiện packet cũ. |
+| FR-REG-007 | Các giai đoạn phía sau không được giả lập chạy | `preparing → coding` yêu cầu có một dòng `run_requirements` **và** một dòng `verification_runs` loại baseline cho `(run_id, base_sha)`; thiếu một trong hai sẽ trả `ErrEvidenceInvalid` (409). |
+| FR-QA-002/003 | Cổng cần bằng chứng thật gắn với một SHA | Đường cơ sở được khoá theo `subject_commit_sha=base_sha`; phần kiểm chứng sau agent được khoá theo SHA của agent; phép so sánh được nêu tường minh trong điều kiện của cổng (VTX-10 C4). |
+| NFR-AUD-001 | Truy vết issue → intent → run → SHA → PR | `run_requirements.intent_id` cùng `issue_snapshot` đóng băng những gì Jira nói tại thời điểm dispatch; `requirement_hash` được ghi vào `task_run_events.metadata`. |
+| NFR-REL-001 | Không mất trạng thái khi sự cố | Dòng yêu cầu, dòng đường cơ sở và các sự kiện outbox đều được ghi trong một transaction riêng; việc trích xuất và đo đường cơ sở có tính idempotent. |
+| NFR-OPS-001 | Có thể quan sát | Sự kiện `run.requirement_ready.v1` và `run.baseline_recorded.v1`; `RunDetailView` hiển thị số lượng AC và trạng thái đường cơ sở. |
+| UC-04 | Hành trình lập trình + QA độc lập | Nửa đầu của UC-04: bằng chứng sẵn sàng để dispatch tồn tại trước khi agent chạy, và VTX-9 dùng lại đúng packet đó để QA đánh giá yêu cầu, chứ không đánh giá bản tóm tắt của agent. |
 
-## Design
+## Thiết kế
 
-### Data model: `run_requirements`
+### Mô hình dữ liệu: `run_requirements`
 
-One row per run (`run_id` is the primary key), written by migration `00006_requirements.sql`.
+Một dòng cho mỗi lượt chạy (`run_id` là khoá chính), được ghi bởi migration `00006_requirements.sql`.
 
-| Column | Type | Purpose |
+| Cột | Kiểu | Mục đích |
 |---|---|---|
-| `run_id` | `UUID` PK | FK to `task_runs`, cascade delete |
-| `intent_id` | `UUID` | FK to `execution_intents`; preserves the audit chain |
-| `jira_site_id`, `issue_id`, `issue_key` | `TEXT` | Jira identity captured at fetch time |
-| `requirement_version` | `TEXT` | Packet schema version, e.g. `vtx-req/v1` |
-| `requirement_hash` | `TEXT` | SHA-256 of the canonical packet; downstream pins to this |
-| `summary` | `TEXT` | Normalized issue summary |
-| `acceptance_criteria` | `JSONB` | Normalized `string[]` of ACs |
-| `issue_snapshot` | `JSONB` | Fetched fields with secrets stripped |
-| `fetched_at` | `TIMESTAMPTZ` | Jira re-fetch time (staleness signal) |
-| `created_at` | `TIMESTAMPTZ` | Row creation |
+| `run_id` | `UUID` PK | FK tới `task_runs`, xoá theo cascade |
+| `intent_id` | `UUID` | FK tới `execution_intents`; bảo toàn chuỗi kiểm toán |
+| `jira_site_id`, `issue_id`, `issue_key` | `TEXT` | Danh tính Jira ghi lại tại thời điểm fetch |
+| `requirement_version` | `TEXT` | Phiên bản schema của packet, ví dụ `vtx-req/v1` |
+| `requirement_hash` | `TEXT` | SHA-256 của packet chuẩn hoá; các giai đoạn sau ghim vào giá trị này |
+| `summary` | `TEXT` | Tóm tắt issue đã chuẩn hoá |
+| `acceptance_criteria` | `JSONB` | `string[]` tiêu chí chấp nhận đã chuẩn hoá |
+| `issue_snapshot` | `JSONB` | Các trường đã fetch với thông tin bí mật được loại bỏ |
+| `fetched_at` | `TIMESTAMPTZ` | Thời điểm fetch lại Jira (tín hiệu cho biết dữ liệu cũ) |
+| `created_at` | `TIMESTAMPTZ` | Thời điểm tạo dòng |
 
-The baseline does **not** get its own table. It reuses VTX-8's `verification_runs` with `kind='baseline'`, `subject_commit_sha=base_sha`, and `status IN ('passed','failed','inconclusive')`, keeping every executed evidence type in one table for VTX-8/9/10 reads.
+Đường cơ sở **không** có bảng riêng. Nó dùng lại `verification_runs` của VTX-8 với `kind='baseline'`, `subject_commit_sha=base_sha`, và `status IN ('passed','failed','inconclusive')`, nhờ đó mọi loại bằng chứng đã thực thi nằm trong một bảng để VTX-8/9/10 đọc.
 
-### Package layout
+### Bố cục package
 
 ```
 internal/requirement/
@@ -53,22 +53,22 @@ internal/requirement/
   ports.go       // Store + JiraFetcher + SuiteRunner interfaces
 ```
 
-### Extraction rules
+### Quy tắc trích xuất
 
-- **AC source precedence:** `JIRA_AC_FIELD` custom field → a `## Acceptance Criteria` heading parse → `- [ ]` checklist items → empty list. An empty result is recorded as `ac_count=0` and is **never synthesized**. The gate can still pass on suite evidence; QA flags `no_ac` in its verdict context.
-- **Snapshot contents:** summary, description (markdown), labels, priority, `issuelinks` (`blocks` / `is blocked by`), subtask keys, `fixVersions`. Credentials and comment bodies are excluded per NFR-SEC-001.
-- **Hash:** SHA-256 over canonical JSON with sorted keys.
-- **Versioning:** one row per run (PK). A re-extract is allowed only while the run is in `preparing` and overwrites atomically, bumping nothing. The hash in audit metadata is what downstream stages pin to.
-- **Trust boundary:** the issue is always re-fetched through `IssueFetcher`; webhook payloads are never trusted (FR-JIRA-003 precedent).
+- **Thứ tự ưu tiên nguồn AC:** trường tuỳ biến `JIRA_AC_FIELD` → phân tích tiêu đề `## Acceptance Criteria` → các mục checklist `- [ ]` → danh sách rỗng. Kết quả rỗng được ghi là `ac_count=0` và **không bao giờ được tự tạo**. Cổng vẫn có thể đạt dựa trên bằng chứng của suite; QA gắn cờ `no_ac` trong ngữ cảnh phán quyết của mình.
+- **Nội dung snapshot:** summary, description (markdown), nhãn, độ ưu tiên, `issuelinks` (`blocks` / `is blocked by`), khoá subtask, `fixVersions`. Thông tin xác thực và nội dung bình luận bị loại trừ theo NFR-SEC-001.
+- **Hash:** SHA-256 trên JSON chuẩn hoá với các khoá đã sắp xếp.
+- **Phiên bản hoá:** một dòng cho mỗi lượt chạy (PK). Chỉ được trích xuất lại khi lượt chạy còn ở `preparing` và ghi đè một cách nguyên tử, không tăng bất kỳ phiên bản nào. Hash trong metadata kiểm toán chính là thứ các giai đoạn sau ghim vào.
+- **Ranh giới tin cậy:** issue luôn được fetch lại qua `IssueFetcher`; payload webhook không bao giờ được tin tưởng (theo tiền lệ FR-JIRA-003).
 
-### Baseline rules
+### Quy tắc đường cơ sở
 
-- Command comes from `BASELINE_CMD` (default `make test`), executed in the run's worktree by VTX-8's `Runner` under the same exec boundary and output capture.
-- `base_sha` is the worktree's recorded base (`worktrees.base_sha`).
-- A `failed` baseline **does not block dispatch**. It is recorded as `baseline_status='failed'` in `AgentDispatch`, and QA treats agent-suite regressions as the delta.
-- Timeout is `BASELINE_TIMEOUT` (default 15 min); a timeout records `status='inconclusive'`.
+- Lệnh lấy từ `BASELINE_CMD` (mặc định `make test`), được VTX-8 `Runner` thực thi trong worktree của lượt chạy, dưới cùng ranh giới thực thi và cùng cách thu thập đầu ra.
+- `base_sha` là base đã ghi của worktree (`worktrees.base_sha`).
+- Đường cơ sở `failed` **không chặn dispatch**. Nó được ghi là `baseline_status='failed'` trong `AgentDispatch`, và QA coi các hồi quy trong suite của agent là delta.
+- Timeout là `BASELINE_TIMEOUT` (mặc định 15 phút); khi timeout sẽ ghi `status='inconclusive'`.
 
-### `AgentDispatch` handoff contract
+### Hợp đồng bàn giao `AgentDispatch`
 
 ```json
 {
@@ -86,78 +86,78 @@ internal/requirement/
 }
 ```
 
-This document **is** the VTX-6 side of the lane-B prompt-format contract (D7-12). The transport shape for the agent IPC stays in `contract-drafts/vtx7-8-agent-ipc.md`; VTX-6 only defines the payload.
+Tài liệu này **chính là** phía VTX-6 của hợp đồng định dạng prompt thuộc lane B (D7-12). Hình thức truyền tải cho IPC của agent vẫn nằm trong `contract-drafts/vtx7-8-agent-ipc.md`; VTX-6 chỉ định nghĩa payload.
 
-## Flows
+## Luồng xử lý
 
 ```mermaid
 flowchart TD
-    A[queued → preparing by scheduler] --> B[FetchIssue via IssueFetcher]
-    B -->|ok| C[Normalize ACs + snapshot]
-    B -->|bounded retry exhausted| X[block: jira_fetch_failed]
-    C --> D[Persist run_requirements + requirement_hash]
-    D --> E[emit run.requirement_ready.v1]
-    E --> F[Worktree allocated by VTX-4]
-    F --> G[Run BASELINE_CMD on base_sha]
-    G --> H[Insert verification_runs kind=baseline]
-    H --> I[emit run.baseline_recorded.v1]
-    I --> J{both rows exist?}
-    J -- yes --> K[preparing → coding guard passes]
+    A[queued → preparing do scheduler] --> B[FetchIssue qua IssueFetcher]
+    B -->|ok| C[Chuẩn hoá AC + snapshot]
+    B -->|hết lượt thử lại có giới hạn| X[block: jira_fetch_failed]
+    C --> D[Ghi run_requirements + requirement_hash]
+    D --> E[phát run.requirement_ready.v1]
+    E --> F[VTX-4 cấp phát worktree]
+    F --> G[Chạy BASELINE_CMD trên base_sha]
+    G --> H[Chèn verification_runs kind=baseline]
+    H --> I[phát run.baseline_recorded.v1]
+    I --> J{cả hai dòng đều tồn tại?}
+    J -- yes --> K[guard preparing → coding đạt]
     J -- no --> L[409 ErrEvidenceInvalid]
 ```
 
-### State machine interactions
+### Tương tác với máy trạng thái
 
-| Point | Behavior |
+| Điểm | Hành vi |
 |---|---|
-| `queued → preparing` | Scheduler (VTX-5); all requirement and baseline work happens inside `preparing`. |
-| `preparing → coding` guard | Operational only when a `run_requirements` row exists **and** a `verification_runs(kind='baseline')` row exists for `(run_id, base_sha)`. Otherwise `ErrEvidenceInvalid` (409) — never `ErrStageNotOperational` once VTX-6 ships. |
-| Baseline infrastructure failure | `block(actor=policy, error_code='baseline_infra')` or `schedule_retry` per VTX-11 classification. A baseline *suite* failure is data, not a transition error. |
-| Jira unreachable at extract | Bounded retry (same policy as intake), then `block` with `error_code='jira_fetch_failed'`; the operator resumes by re-extracting. |
+| `queued → preparing` | Scheduler (VTX-5); toàn bộ công việc yêu cầu và đường cơ sở diễn ra bên trong `preparing`. |
+| Guard `preparing → coding` | Chỉ hoạt động khi tồn tại một dòng `run_requirements` **và** một dòng `verification_runs(kind='baseline')` cho `(run_id, base_sha)`. Nếu không, trả `ErrEvidenceInvalid` (409) — không bao giờ còn `ErrStageNotOperational` sau khi VTX-6 được triển khai. |
+| Lỗi hạ tầng của đường cơ sở | `block(actor=policy, error_code='baseline_infra')` hoặc `schedule_retry` theo phân loại của VTX-11. Lỗi của *suite* đường cơ sở là dữ liệu, không phải lỗi chuyển trạng thái. |
+| Không kết nối được Jira khi trích xuất | Thử lại có giới hạn (cùng chính sách như lúc tiếp nhận), sau đó `block` với `error_code='jira_fetch_failed'`; người vận hành khôi phục bằng cách trích xuất lại. |
 
-## Operational notes / Failure handling
+## Ghi chú vận hành / Xử lý sự cố
 
-| Failure | Class | Handling |
+| Sự cố | Phân loại | Cách xử lý |
 |---|---|---|
 | Jira 401/403 | config | `block` (policy), `jira_auth` |
-| Jira 404/410 (issue gone) | permanent | `block`, `jira_issue_gone`; operator decides whether to cancel |
-| Jira 5xx / network | retryable | Backoff via VTX-11 defaults; exhaustion → `block` |
-| Baseline command exit ≠ 0 | data | Record `status='failed'`; dispatch proceeds flagged |
-| Baseline timeout / OOM | infra | `status='inconclusive'` + `schedule_retry` (budget 2) |
-| Missing worktree row | invariant violation | `block`, `worktree_missing` |
+| Jira 404/410 (issue không còn) | permanent | `block`, `jira_issue_gone`; người vận hành quyết định có huỷ hay không |
+| Jira 5xx / lỗi mạng | retryable | Backoff theo mặc định VTX-11; cạn ngân sách → `block` |
+| Lệnh đường cơ sở trả mã khác 0 | data | Ghi `status='failed'`; dispatch vẫn tiếp tục với cờ cảnh báo |
+| Timeout / OOM của đường cơ sở | infra | `status='inconclusive'` + `schedule_retry` (ngân sách 2) |
+| Thiếu dòng worktree | vi phạm bất biến | `block`, `worktree_missing` |
 
-Requirement and baseline writes are each transactional and idempotent. A crash between extraction and baseline re-enters cleanly: the requirement row is keyed by `run_id`, the baseline row by `(run_id, attempt, suite)`, so replay does not duplicate evidence.
+Việc ghi yêu cầu và ghi đường cơ sở đều có tính transaction và idempotent. Nếu sự cố xảy ra giữa lúc trích xuất và lúc đo đường cơ sở, hệ thống vào lại một cách sạch sẽ: dòng yêu cầu khoá theo `run_id`, dòng đường cơ sở khoá theo `(run_id, attempt, suite)`, nên việc phát lại không tạo bằng chứng trùng lặp.
 
-## Test matrix
+## Ma trận kiểm thử
 
-| ID | Scenario | Type |
+| ID | Kịch bản | Loại |
 |---|---|---|
-| REQ-01 | Issue with an AC field ⇒ correct `ac_count`, hash stable across re-parse | unit |
-| REQ-02 | Issue with no AC source ⇒ `ac_count=0` persisted, no synthesis | unit |
-| REQ-03 | Jira 401 ⇒ `block` + `jira_auth`; 500×3 ⇒ `block` after budget | fake HTTP |
-| REQ-04 | Baseline on a known-green fixture ⇒ `verification_runs` row `passed` at `base_sha` | integration |
-| REQ-05 | Baseline RED ⇒ row `failed`, `AgentDispatch.baseline.status='failed'` | integration |
-| REQ-06 | `preparing → coding` without a requirement row ⇒ 409; with both rows ⇒ allowed | integration |
-| REQ-07 | `AgentDispatch` validates against this contract and the lane-B schema | contract |
-| REQ-08 | Crash between extract and baseline ⇒ re-entry replays idempotently | fault |
+| REQ-01 | Issue có trường AC ⇒ `ac_count` đúng, hash ổn định qua các lần phân tích lại | unit |
+| REQ-02 | Issue không có nguồn AC ⇒ ghi `ac_count=0`, không tự tạo | unit |
+| REQ-03 | Jira 401 ⇒ `block` + `jira_auth`; 500×3 ⇒ `block` sau khi hết ngân sách | fake HTTP |
+| REQ-04 | Đường cơ sở trên fixture đã biết là xanh ⇒ dòng `verification_runs` `passed` tại `base_sha` | integration |
+| REQ-05 | Đường cơ sở đỏ ⇒ dòng `failed`, `AgentDispatch.baseline.status='failed'` | integration |
+| REQ-06 | `preparing → coding` khi thiếu dòng yêu cầu ⇒ 409; khi có cả hai dòng ⇒ được phép | integration |
+| REQ-07 | `AgentDispatch` hợp lệ theo hợp đồng này và schema của lane B | contract |
+| REQ-08 | Sự cố giữa trích xuất và đường cơ sở ⇒ việc vào lại phát lại idempotent | fault |
 
-## Open items
+## Hạng mục mở
 
-| ID | Question | Disposition |
+| ID | Câu hỏi | Hướng xử lý |
 |---|---|---|
-| S-6.1 | AC source precedence and custom-field name per Jira tenant? | **STAKEHOLDER** (OD-01) — `JIRA_AC_FIELD` env with the fallback chain above. |
-| S-6.2 | Should a RED baseline block dispatch? | **STAKEHOLDER** — default is to proceed flagged; the gate compares deltas. |
-| S-6.3 | `BASELINE_CMD` per-repo vs global? | **DECIDED** — global env for MVP; per-repo override is additive config. |
-| S-6.4 | Re-extract the requirement if the issue is edited mid-run? | **DECIDED** — no; the packet is frozen at dispatch as an audit property. New intents get new runs. |
+| S-6.1 | Thứ tự ưu tiên nguồn AC và tên trường tuỳ biến theo từng tenant Jira? | **STAKEHOLDER** (OD-01) — biến môi trường `JIRA_AC_FIELD` với chuỗi dự phòng như trên. |
+| S-6.2 | Đường cơ sở đỏ có nên chặn dispatch? | **STAKEHOLDER** — mặc định là tiếp tục kèm cờ cảnh báo; cổng so sánh theo delta. |
+| S-6.3 | `BASELINE_CMD` theo từng repo hay dùng chung? | **DECIDED** — dùng biến môi trường chung cho MVP; ghi đè theo repo là cấu hình bổ sung. |
+| S-6.4 | Có trích xuất lại yêu cầu nếu issue bị sửa giữa lượt chạy? | **DECIDED** — không; packet được đóng băng tại thời điểm dispatch như một thuộc tính kiểm toán. Intent mới sẽ có lượt chạy mới. |
 
-## Related
+## Liên quan
 
 - [Home](Home)
 - [Architecture](Architecture)
-- [Scheduler](Scheduler)
-- [Worktree Lifecycle](Worktree-Lifecycle)
-- [Agent Runtime](Agent-Runtime)
-- [Execution Adapters](Execution-Adapters)
-- [Independent QA](Independent-QA)
-- [Quality Gate](Quality-Gate)
-- [Jira Webhook Intake](Jira-Webhook-Intake)
+- [Lập lịch (Scheduler)](Scheduler)
+- [Vòng đời worktree](Worktree-Lifecycle)
+- [Môi trường chạy agent](Agent-Runtime)
+- [Bộ chuyển đổi thực thi](Execution-Adapters)
+- [QA độc lập](Independent-QA)
+- [Cổng chất lượng](Quality-Gate)
+- [Tiếp nhận webhook Jira](Jira-Webhook-Intake)

@@ -1,31 +1,31 @@
-### VTX Wiki
+### Wiki VTX
 
-**Overview**
-- [Home](Home)
-- [Architecture](Architecture)
-- [Tech Stack](Tech-Stack)
-- [Design System](Design-System)
-- [Development](Development)
-- [Decisions](Decisions)
+**Tổng quan**
+- [Trang chủ](Home)
+- [Kiến trúc](Architecture)
+- [Công nghệ sử dụng](Tech-Stack)
+- [Hệ thống thiết kế](Design-System)
+- [Phát triển](Development)
+- [Quyết định](Decisions)
 
-**Pipeline**
-- [Requirement Baseline](Requirement-Baseline) · VTX-6
-- [Scheduler](Scheduler) · VTX-5
-- [Agent Runtime](Agent-Runtime) · VTX-7
-- [Execution Adapters](Execution-Adapters) · VTX-8
-- [Independent QA](Independent-QA) · VTX-9
-- [Quality Gate](Quality-Gate) · VTX-10
-- [Retry Orchestration](Retry-Orchestration) · VTX-11
+**Đường ống**
+- [Baseline yêu cầu](Requirement-Baseline) · VTX-6
+- [Bộ lập lịch](Scheduler) · VTX-5
+- [Runtime agent](Agent-Runtime) · VTX-7
+- [Adapter thực thi](Execution-Adapters) · VTX-8
+- [QA độc lập](Independent-QA) · VTX-9
+- [Cổng chất lượng](Quality-Gate) · VTX-10
+- [Điều phối thử lại](Retry-Orchestration) · VTX-11
 - [Draft PR](Draft-PR) · VTX-12
-- [Dashboard](Dashboard) · VTX-13
-- [Orchestrator Extension](Orchestrator-Extension)
+- [Bảng điều khiển](Dashboard) · VTX-13
+- [Tiện ích mở rộng Orchestrator](Orchestrator-Extension)
 
-**Operations**
-- [Worktree Lifecycle](Worktree-Lifecycle)
-- [Task Registry](Task-Registry)
-- [Jira Webhook Intake](Jira-Webhook-Intake)
-- [Jira Master Poller](Jira-Master-Poller)
+**Vận hành**
+- [Vòng đời worktree](Worktree-Lifecycle)
+- [Sổ đăng ký tác vụ](Task-Registry)
+- [Tiếp nhận webhook Jira](Jira-Webhook-Intake)
+- [Master poller Jira](Jira-Master-Poller)
 
 ---
 
-[Repository](https://github.com/hvantoan/vtx) · [Source docs](https://github.com/hvantoan/vtx/tree/main/docs)
+[Kho mã](https://github.com/hvantoan/vtx) · [Tài liệu nguồn](https://github.com/hvantoan/vtx/tree/main/docs)

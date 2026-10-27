@@ -1,17 +1,17 @@
-# Development
+# Phát triển (Development)
 
-> **Sources:** [README.md](https://github.com/hvantoan/vtx/blob/main/README.md) · [CONTRIBUTING.md](https://github.com/hvantoan/vtx/blob/main/CONTRIBUTING.md) · [AGENTS.md](https://github.com/hvantoan/vtx/blob/main/AGENTS.md) · [Makefile](https://github.com/hvantoan/vtx/blob/main/Makefile)
+> **Nguồn:** [README.md](https://github.com/hvantoan/vtx/blob/main/README.md) · [CONTRIBUTING.md](https://github.com/hvantoan/vtx/blob/main/CONTRIBUTING.md) · [AGENTS.md](https://github.com/hvantoan/vtx/blob/main/AGENTS.md) · [Makefile](https://github.com/hvantoan/vtx/blob/main/Makefile)
 
-Everything runs through the root `Makefile`. Never invoke toolchains directly from subdirectories in scripts or CI.
+Mọi thứ chạy qua `Makefile` ở gốc kho mã. Không bao giờ gọi trực tiếp toolchain từ các thư mục con trong script hay CI.
 
 ---
 
-## Prerequisites
+## Điều kiện tiên quyết
 
-| Tool | Minimum | Check |
+| Công cụ | Tối thiểu | Kiểm tra |
 |---|---|---|
 | Go | 1.23+ (toolchain 1.25+) | `go version` |
-| Node.js | 20+ (pinned 22.23.2) | `node -v` |
+| Node.js | 20+ (ghim 22.23.2) | `node -v` |
 | pnpm | 10.x | `pnpm -v` |
 | Docker & Compose | Docker 28+, Compose v2.38+ | `docker compose version` |
 | Goose | v3.27+ | `goose -version` |
@@ -23,23 +23,23 @@ make doctor
 
 ---
 
-## Bootstrap
+## Khởi tạo
 
-### One command (fresh Debian/Ubuntu or Fedora)
+### Một lệnh duy nhất (Debian/Ubuntu hoặc Fedora mới)
 
 ```bash
 git clone https://github.com/hvantoan/vtx.git ~/vtx
 ~/vtx/infra/scripts/setup-vtx-host.sh
 ```
 
-The script installs Docker and dependencies, generates `.env` secrets and gateway certificates, starts the compose stack, runs migrations, and builds the host-side agent runtime (fnm/Node/pnpm/pi).
+Script này cài Docker và các phụ thuộc, sinh secret cho `.env` và chứng chỉ gateway, khởi động stack compose, chạy migration, và build agent runtime phía host (fnm/Node/pnpm/pi).
 
-- `--check` verifies an existing install (compose, `/health`, migration version, pi).
-- `--skip-agents` skips Node/pi/agent-runtime.
-- Interactive runs prompt for Jira intake settings and generate `jira.local.yaml`.
-- Run `pi` once and `/login` — provider OAuth cannot be automated.
+- `--check` kiểm chứng một bản cài đặt hiện có (compose, `/health`, phiên bản migration, pi).
+- `--skip-agents` bỏ qua Node/pi/agent-runtime.
+- Lượt chạy tương tác sẽ hỏi cấu hình tiếp nhận Jira và sinh `jira.local.yaml`.
+- Chạy `pi` một lần rồi `/login` — OAuth của provider không thể tự động hoá.
 
-### Manual
+### Thủ công
 
 ```bash
 cp .env.example .env
@@ -53,25 +53,25 @@ make build
 
 ---
 
-## Make targets
+## Các target của make
 
-| Target | What it does |
+| Target | Chức năng |
 |---|---|
-| `make doctor` | Check local toolchain and environment |
-| `make build` | Build backend binaries, Next.js bundle, agent runtime |
-| `make test` | Boundaries + Go (`-race`) + agent runtime + web |
-| `make test-boundaries` | Monorepo architectural boundary checks |
-| `make test-backend` / `test-agent` / `test-web` | Scoped suites |
-| `make test-integration` | Go integration tests against a throwaway PostgreSQL (`TEST_DATABASE_URL` required) |
-| `make lint` | `go vet` + ESLint for web and agent runtime |
-| `make typecheck` | Strict TypeScript across web and agent runtime |
-| `make migrate-up` / `migrate-down` / `migrate-status` | Goose migrations |
-| `make compose-up` / `compose-down` / `compose-logs` | Local infrastructure |
-| `make master` / `master-once` | Jira master poller loop (30 min) / single pass |
-| `make orchestrate` / `orchestrate-once` | Coding-stage orchestrator launcher |
-| `make clean` | Remove build artifacts |
+| `make doctor` | Kiểm tra toolchain và môi trường cục bộ |
+| `make build` | Build binary backend, bundle Next.js, agent runtime |
+| `make test` | Ranh giới + Go (`-race`) + agent runtime + web |
+| `make test-boundaries` | Kiểm tra ranh giới kiến trúc của monorepo |
+| `make test-backend` / `test-agent` / `test-web` | Các bộ kiểm thử theo phạm vi |
+| `make test-integration` | Kiểm thử tích hợp Go trên một PostgreSQL dùng-một-lần (bắt buộc có `TEST_DATABASE_URL`) |
+| `make lint` | `go vet` + ESLint cho web và agent runtime |
+| `make typecheck` | TypeScript strict trên web và agent runtime |
+| `make migrate-up` / `migrate-down` / `migrate-status` | Migration Goose |
+| `make compose-up` / `compose-down` / `compose-logs` | Hạ tầng cục bộ |
+| `make master` / `master-once` | Vòng lặp master poller Jira (30 phút) / một lượt duy nhất |
+| `make orchestrate` / `orchestrate-once` | Bộ khởi chạy orchestrator cho giai đoạn coding |
+| `make clean` | Xoá các sản phẩm build |
 
-Integration tests own and reset the database they are pointed at. Always use a throwaway DSN:
+Kiểm thử tích hợp sở hữu và đặt lại cơ sở dữ liệu mà chúng trỏ tới. Luôn dùng DSN dùng-một-lần:
 
 ```bash
 make test-integration \
@@ -80,9 +80,9 @@ make test-integration \
 
 ---
 
-## Verification protocol
+## Quy trình kiểm chứng
 
-Run before completing any task:
+Chạy trước khi hoàn thành bất kỳ tác vụ nào:
 
 ```bash
 make test-boundaries
@@ -92,56 +92,56 @@ make test
 make build
 ```
 
-All checks must pass with zero warnings or errors.
+Mọi kiểm tra phải đạt, không có cảnh báo hay lỗi.
 
 ---
 
-## Conventions
+## Quy ước
 
-### Go backend
+### Backend Go
 
 - Router: `go-chi/chi/v5`.
-- Logging: `log/slog` only.
-- Persistence: `pgx/v5` + `sqlc`; never write raw SQL in Go files — add queries to `db/queries/` and run `sqlc generate`.
-- Temporal: workflows strictly deterministic; all I/O in activities. Use `workflow.Now(ctx)` and `workflow.Sleep(ctx, d)`.
-- Errors: wrap with `fmt.Errorf("...: %w", err)`; never discard silently.
+- Ghi log: chỉ dùng `log/slog`.
+- Lưu trữ: `pgx/v5` + `sqlc`; không bao giờ viết SQL thô trong tệp Go — thêm query vào `db/queries/` rồi chạy `sqlc generate`.
+- Temporal: workflow tất định tuyệt đối; mọi I/O nằm trong activity. Dùng `workflow.Now(ctx)` và `workflow.Sleep(ctx, d)`.
+- Lỗi: bọc bằng `fmt.Errorf("...: %w", err)`; không bao giờ bỏ qua một cách âm thầm.
 
-### Migrations and sqlc
+### Migration và sqlc
 
 ```bash
 goose -dir apps/backend/db/migrations create add_feature_table sql
 cd apps/backend && sqlc generate
 ```
 
-Migrations must be idempotent (`CREATE TABLE IF NOT EXISTS`, etc.). Never hand-edit `apps/backend/internal/persistence/db/*`; it is generated.
+Migration phải idempotent (`CREATE TABLE IF NOT EXISTS`, v.v.). Không bao giờ sửa tay `apps/backend/internal/persistence/db/*`; đó là mã được sinh tự động.
 
 ### Agent runtime
 
-- NDJSON JSON-RPC 2.0 only. `stdout` is reserved for valid frames; diagnostics go to `stderr` (`logStderr`).
-- Long-running tasks must honour cancellation via `AbortSignal`.
+- Chỉ dùng NDJSON JSON-RPC 2.0. `stdout` được dành riêng cho các frame hợp lệ; chẩn đoán đi ra `stderr` (`logStderr`).
+- Tác vụ chạy dài phải tôn trọng cơ chế huỷ qua `AbortSignal`.
 
 ### TypeScript
 
-- `strict: true`; no `: any` or `as any`.
-- Prefer `Promise.withResolvers()` over `new Promise((resolve, reject) => …)`.
-- No wall-clock timers in tests (`ts-no-test-timers`); use fake timers or promise signals.
+- `strict: true`; không dùng `: any` hay `as any`.
+- Ưu tiên `Promise.withResolvers()` thay vì `new Promise((resolve, reject) => …)`.
+- Không dùng timer thời gian thực trong kiểm thử (`ts-no-test-timers`); dùng fake timer hoặc tín hiệu promise.
 
 ---
 
-## Pull request checklist
+## Checklist pull request
 
-- [ ] `make test-boundaries` passes with zero violations.
-- [ ] `make test` passes Go, agent runtime, and web suites.
-- [ ] `make lint` and `make typecheck` pass with zero errors.
-- [ ] `make build` compiles binaries and bundles cleanly.
-- [ ] No secrets, keys, or internal credentials committed.
-- [ ] No `go.work`, no speculative `apps/desktop` / `apps/mobile` / shared UI packages.
+- [ ] `make test-boundaries` đạt với zero vi phạm.
+- [ ] `make test` đạt các bộ Go, agent runtime và web.
+- [ ] `make lint` và `make typecheck` đạt với zero lỗi.
+- [ ] `make build` biên dịch binary và bundle sạch.
+- [ ] Không commit secret, khoá hay thông tin xác thực nội bộ.
+- [ ] Không có `go.work`, không có `apps/desktop` / `apps/mobile` / gói UI dùng chung mang tính dự phòng.
 
 ---
 
-## Related
+## Liên quan
 
-- [Home](Home)
-- [Architecture](Architecture)
-- [Tech Stack](Tech-Stack)
-- [Decisions](Decisions)
+- [Trang chủ](Home)
+- [Kiến trúc](Architecture)
+- [Công nghệ sử dụng](Tech-Stack)
+- [Quyết định](Decisions)

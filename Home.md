@@ -1,26 +1,26 @@
-# VTX — Autonomous Development Pipeline
+# VTX — Đường ống phát triển tự động
 
-> **Repository:** [hvantoan/vtx](https://github.com/hvantoan/vtx) · **Phase:** 0 (Bootstrap) · **Wiki source:** `docs/` on `main`
+> **Kho mã:** [hvantoan/vtx](https://github.com/hvantoan/vtx) · **Giai đoạn:** 0 (Bootstrap) · **Nguồn wiki:** `docs/` trên `main`
 
-VTX is an enterprise-grade monorepo for an **autonomous development pipeline**. It takes work items from Jira, orchestrates them through durable Temporal workflows, runs coding agents inside isolated Git worktrees, verifies the result through an independent QA stage and a deterministic quality gate, and finally opens a Draft PR — with a real-time operator cockpit on top.
+VTX là monorepo cấp doanh nghiệp cho một **đường ống phát triển tự động**. Hệ thống nhận hạng mục công việc từ Jira, điều phối chúng qua các Temporal workflow bền vững, chạy coding agent bên trong những Git worktree cô lập, kiểm chứng kết quả qua một giai đoạn QA độc lập và một cổng chất lượng tất định, rồi cuối cùng mở Draft PR — kèm theo một cockpit vận hành thời gian thực ở lớp trên cùng.
 
 ---
 
-## Pipeline at a glance
+## Toàn cảnh đường ống
 
 ```mermaid
 flowchart LR
-    A[Jira issue<br/>Ready to Dev] --> B[Webhook / poller intake]
-    B --> C[Requirement baseline]
-    C --> D[Scheduler<br/>admission + leases]
-    D --> E[Isolated worktree]
-    E --> F[Agent runtime<br/>Pi / OMP over JSON-RPC]
-    F --> G[Independent QA<br/>exact SHA]
-    G --> H{Quality gate}
+    A[Jira issue<br/>Ready to Dev] --> B[Tiếp nhận webhook / poller]
+    B --> C[Baseline yêu cầu]
+    C --> D[Bộ lập lịch<br/>admission + lease]
+    D --> E[Worktree cô lập]
+    E --> F[Runtime agent<br/>Pi / OMP qua JSON-RPC]
+    F --> G[QA độc lập<br/>đúng SHA]
+    G --> H{Cổng chất lượng}
     H -- PASS --> I[Draft PR]
-    H -- FAIL --> J[Bounded retry<br/>with audit]
+    H -- FAIL --> J[Thử lại có giới hạn<br/>kèm audit]
     J --> E
-    D --> K[Operator dashboard<br/>SSE telemetry]
+    D --> K[Bảng điều khiển người vận hành<br/>telemetry SSE]
     G --> K
     H --> K
     I --> K
@@ -28,21 +28,21 @@ flowchart LR
 
 ---
 
-## What is in the box
+## Thành phần chính
 
-| Surface | Description |
+| Bề mặt | Mô tả |
 |---|---|
-| **Backend** (`apps/backend`) | Single Go module: Chi HTTP API, Temporal worker, platform CLI, PostgreSQL persistence, agent supervisor |
-| **Agent runtime** (`apps/agent-runtime`) | Node.js/TypeScript host for Pi and OMP coding agents, JSON-RPC 2.0 over stdio (NDJSON) |
-| **Web cockpit** (`apps/web`) | Next.js 15 dashboard: health matrix, readiness probes, SSE event stream |
-| **Contracts** (`contracts/`) | OpenAPI 3.1, JSON-RPC agent IPC schemas, SSE event schemas |
-| **Infra** (`infra/`) | Docker Compose (PostgreSQL 17, Temporal, API, web, nginx gateway), bootstrap and boundary scripts |
+| **Backend** (`apps/backend`) | Một module Go duy nhất: API HTTP Chi, Temporal worker, CLI nền tảng, lưu trữ PostgreSQL, supervisor agent |
+| **Agent runtime** (`apps/agent-runtime`) | Host Node.js/TypeScript cho coding agent Pi và OMP, JSON-RPC 2.0 qua stdio (NDJSON) |
+| **Web cockpit** (`apps/web`) | Dashboard Next.js 15: ma trận sức khoẻ, probe mức sẵn sàng, luồng sự kiện SSE |
+| **Contracts** (`contracts/`) | OpenAPI 3.1, schema IPC JSON-RPC của agent, schema sự kiện SSE |
+| **Infra** (`infra/`) | Docker Compose (PostgreSQL 17, Temporal, API, web, cổng nginx), script bootstrap và kiểm tra ranh giới |
 
-Technology: **Go 1.23+**, **Temporal 1.26**, **PostgreSQL 17**, **Next.js 15 / React 19**, **Node.js 22**, **pnpm 10**, **Docker Compose**. Full rationale in [Tech Stack](Tech-Stack).
+Công nghệ: **Go 1.23+**, **Temporal 1.26**, **PostgreSQL 17**, **Next.js 15 / React 19**, **Node.js 22**, **pnpm 10**, **Docker Compose**. Lý do đầy đủ trong [Công nghệ sử dụng](Tech-Stack).
 
 ---
 
-## Quickstart
+## Bắt đầu nhanh
 
 ```bash
 git clone https://github.com/hvantoan/vtx.git ~/vtx
@@ -55,14 +55,14 @@ make migrate-up      # Goose migrations
 make build           # Go binaries, Next.js bundle, agent runtime
 ```
 
-Run the services:
+Chạy các dịch vụ:
 
 ```bash
 ./apps/backend/bin/api                  # API on :49080
 pnpm --filter @vtx/web dev              # cockpit on :49030
 ```
 
-Verify everything:
+Kiểm chứng toàn bộ:
 
 ```bash
 make test            # boundaries + Go (-race) + agent runtime + web
@@ -70,22 +70,22 @@ make lint
 make typecheck
 ```
 
-On a clean Debian/Ubuntu or Fedora host, `infra/scripts/setup-vtx-host.sh` performs the whole bootstrap (Docker, secrets, gateway certs, compose, migrations, agent runtime). See [Development](Development) for prerequisites, targets and conventions.
+Trên một máy Debian/Ubuntu hoặc Fedora sạch, `infra/scripts/setup-vtx-host.sh` thực hiện toàn bộ quá trình bootstrap (Docker, secret, chứng chỉ gateway, compose, migration, agent runtime). Xem [Phát triển](Development) để biết điều kiện tiên quyết, các target và quy ước.
 
-### Local ports
+### Cổng cục bộ
 
-| Service | Port |
+| Dịch vụ | Cổng |
 |---|---|
 | Web cockpit | `49030` |
 | Backend API | `49080` |
 | PostgreSQL 17 | `49432` |
 | Temporal gRPC | `49233` |
 | Temporal Web UI | `49234` |
-| Nginx gateway (Jira webhooks) | `49443` |
+| Cổng Nginx (webhook Jira) | `49443` |
 
 ---
 
-## Repository map
+## Sơ đồ kho mã
 
 ```
 vtx/
@@ -102,47 +102,47 @@ vtx/
 
 ---
 
-## Wiki index
+## Mục lục wiki
 
-### Overview
-- [Architecture](Architecture) — system context, components, boundary invariants
-- [Tech Stack](Tech-Stack) — versions, ADR summary
-- [Design System](Design-System) — cockpit tokens, typography, AX surfaces
-- [Decisions](Decisions) — ADR log, including the UI-first configuration decision
+### Tổng quan
+- [Kiến trúc](Architecture) — bối cảnh hệ thống, các thành phần, bất biến ranh giới
+- [Công nghệ sử dụng](Tech-Stack) — phiên bản, tóm tắt ADR
+- [Hệ thống thiết kế](Design-System) — token cockpit, kiểu chữ, các bề mặt AX
+- [Quyết định](Decisions) — nhật ký ADR, gồm quyết định cấu hình ưu tiên UI
 
-### Pipeline milestones
-| Page | Milestone |
+### Các mốc đường ống
+| Trang | Mốc |
 |---|---|
-| [Requirement Baseline](Requirement-Baseline) | VTX-6 |
-| [Scheduler](Scheduler) | VTX-5 — admission, leases, fencing |
-| [Agent Runtime](Agent-Runtime) | VTX-7 — session registry, host protocol |
-| [Execution Adapters](Execution-Adapters) | VTX-8 — verification runs |
-| [Independent QA](Independent-QA) | VTX-9 — exact-SHA evidence and verdicts |
-| [Quality Gate](Quality-Gate) | VTX-10 — deterministic gate decisions |
-| [Retry Orchestration](Retry-Orchestration) | VTX-11 — bounded retries, outbox/DLQ |
-| [Draft PR](Draft-PR) | VTX-12 — PR only after gate PASS |
-| [Dashboard](Dashboard) | VTX-13 — operator API, audit, settings |
-| [Orchestrator Extension](Orchestrator-Extension) | Coding-stage orchestrator launcher |
+| [Baseline yêu cầu](Requirement-Baseline) | VTX-6 |
+| [Bộ lập lịch](Scheduler) | VTX-5 — admission, lease, fencing |
+| [Runtime agent](Agent-Runtime) | VTX-7 — sổ đăng ký phiên, giao thức host |
+| [Adapter thực thi](Execution-Adapters) | VTX-8 — các lượt chạy kiểm chứng |
+| [QA độc lập](Independent-QA) | VTX-9 — bằng chứng và phán quyết theo SHA chính xác |
+| [Cổng chất lượng](Quality-Gate) | VTX-10 — quyết định cổng tất định |
+| [Điều phối thử lại](Retry-Orchestration) | VTX-11 — thử lại có giới hạn, outbox/DLQ |
+| [Draft PR](Draft-PR) | VTX-12 — chỉ tạo PR sau khi cổng PASS |
+| [Bảng điều khiển](Dashboard) | VTX-13 — API cho người vận hành, audit, cài đặt |
+| [Tiện ích mở rộng Orchestrator](Orchestrator-Extension) | Bộ khởi chạy orchestrator cho giai đoạn coding |
 
-### Operations
-- [Worktree Lifecycle](Worktree-Lifecycle)
-- [Task Registry](Task-Registry)
-- [Jira Webhook Intake](Jira-Webhook-Intake)
-- [Jira Master Poller](Jira-Master-Poller)
+### Vận hành
+- [Vòng đời worktree](Worktree-Lifecycle)
+- [Sổ đăng ký tác vụ](Task-Registry)
+- [Tiếp nhận webhook Jira](Jira-Webhook-Intake)
+- [Master poller Jira](Jira-Master-Poller)
 
-### Development
-- [Development](Development) — bootstrap, make targets, conventions, PR checklist
+### Phát triển
+- [Phát triển](Development) — bootstrap, các target của make, quy ước, checklist PR
 
 ---
 
-## Core API surface
+## Bề mặt API cốt lõi
 
-| Endpoint | Method | Auth | Description |
+| Endpoint | Phương thức | Xác thực | Mô tả |
 |---|---|---|---|
-| `/health` | GET | Public | Liveness probe |
-| `/ready` | GET | Public | PostgreSQL + Temporal readiness |
-| `/api/v1/system/status` | GET | Public | Runtime engine status |
-| `/api/v1/workers` | GET | Public | Temporal worker status and queues |
-| `/api/v1/events` | GET | Bearer / `?token=` | Server-Sent Events telemetry stream |
+| `/health` | GET | Public | Probe liveness |
+| `/ready` | GET | Public | Mức sẵn sàng của PostgreSQL + Temporal |
+| `/api/v1/system/status` | GET | Public | Trạng thái runtime engine |
+| `/api/v1/workers` | GET | Public | Trạng thái worker Temporal và các hàng đợi |
+| `/api/v1/events` | GET | Bearer / `?token=` | Luồng telemetry Server-Sent Events |
 
-OpenAPI 3.1 specification: [`contracts/openapi/v1/openapi.yaml`](https://github.com/hvantoan/vtx/blob/main/contracts/openapi/v1/openapi.yaml).
+Đặc tả OpenAPI 3.1: [`contracts/openapi/v1/openapi.yaml`](https://github.com/hvantoan/vtx/blob/main/contracts/openapi/v1/openapi.yaml).
